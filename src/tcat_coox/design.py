@@ -175,9 +175,25 @@ def score_candidate(mech, candidate, *, free_estimate, prior_covariance,
     full = jnp.asarray(free_estimate)
     free_idx = jnp.asarray(free_indices)
 
+    # A closed reverse constant is re-derived at the CANDIDATE's temperature.
+    # This mirrors the module's existing simplification -- the fitted constants
+    # are held while the candidate temperature scans -- so the gas tables move
+    # with temperature and the implied adsorbate free energies do not. Both
+    # halves of that statement are approximations of the same size, and a design
+    # that moved one without the other would be inconsistent rather than better.
+    cmap = None
+    if mech.derived_names:
+        from . import thermo
+
+        cmap = thermo.closure_map(
+            mech, float(candidate["base_conditions"]["temperature_K"]))
+
     def predict(free_values):
         params = full.at[free_idx].set(free_values)
-        k = 10.0 ** params[:n_k]
+        if cmap is not None:
+            k = cmap.extend_log10(params[:n_k])
+        else:
+            k = 10.0 ** params[:n_k]
         scale = 10.0 ** params[n_k]
         return scale * production(k, y, dt, theta0, "CO2")
 
