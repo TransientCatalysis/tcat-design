@@ -47,21 +47,24 @@ PROTOTYPE_BOUNDS = {
     ),
     "bit_period_s": {
         "low": 1.0, "high": 12.0,
-        "derivation": "lower: ~3x the 283.82 ms MS scan cycle plus the ~0.07 s "
-                      "residence time, so at least two full scans resolve each "
-                      "level; upper: the '6sMAX' labels bound what the valve "
-                      "hardware demonstrably did, doubled.",
+        "derivation": "lower: 1 s is ~3x the nominal 283.82 ms MS scan cycle "
+                      "plus the ~0.07 s residence time, so every level is "
+                      "resolved by at least two full scans (the B29 valve "
+                      "itself held dwells down to 0.3 s -- this floor is what "
+                      "the MS resolves, not what the valve can do); upper: the "
+                      "'6sMAX' labels bound what the valve hardware "
+                      "demonstrably did, doubled.",
     },
     "register_length": {
         "low": 4, "high": 7,
-        "derivation": "upper bounded by run time: 2^7-1 bits at the longest "
-                      "period must fit the ~360 s runs the MS demonstrably "
-                      "sustained.",
+        "derivation": "upper: 2^7-1 bits is the longest register that fits the "
+                      "run-duration cap at short bit periods; duration_s_max "
+                      "prunes any (period, register) pair over 400 s.",
     },
     "high_mol_frac": {
         "low": 0.010, "high": 0.035,
-        "derivation": "the measured CO envelope across all campaigns (max "
-                      "0.0368); staying inside what the MFCs demonstrably "
+        "derivation": "the measured CO envelope across all campaigns peaks at "
+                      "0.0368; capped just inside what the MFCs demonstrably "
                       "delivered.",
     },
     "low_mol_frac": {
@@ -70,8 +73,10 @@ PROTOTYPE_BOUNDS = {
     },
     "temperature_K": {
         "low": 459.15, "high": 513.15,
-        "derivation": "186-240 C, the union of measured campaign temperatures; "
-                      "no evidence about furnace behaviour outside it.",
+        "derivation": "lower: 186 C, this campaign's (B29's) own lowest "
+                      "temperature; upper: 240 C, the rig's demonstrated "
+                      "maximum (batch B27 ran 230 and 240 C). Nothing on this "
+                      "rig has run outside 181-240 C.",
     },
     "duration_s_max": {
         "value": 400.0,
