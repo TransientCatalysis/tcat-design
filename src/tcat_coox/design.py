@@ -233,13 +233,17 @@ def score_candidate(mech, candidate, *, free_estimate, prior_covariance,
 
 
 def candidate_grid(*, anchor_temperature_K, feed_o2, seed=1,
-                   bounds=PROTOTYPE_BOUNDS, dt=0.05):
+                   bounds=PROTOTYPE_BOUNDS):
     """Enumerate candidate PRBS protocols inside the prototype bounds.
 
     A grid, not an optimiser -- Yonge's choice too, for the same reasons: easy
     to parallelize, and it IS the baseline a cleverer search has to beat.
     Candidates violating the run-duration cap are pruned rather than silently
     truncated.
+
+    The grid does not depend on the integrator step: a candidate is a PROTOCOL,
+    and how finely it is later simulated is the scorer's business. This took a
+    `dt` until 2026-09-03 that no caller passed and no line read.
     """
     temps = np.linspace(bounds["temperature_K"]["low"],
                         bounds["temperature_K"]["high"], 4)
