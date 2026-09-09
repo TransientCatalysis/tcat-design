@@ -602,6 +602,9 @@ def _design_thermo(ctx: RunContext, mech, report, criterion) -> None:
 DESIGN = Tool(
     spoke=SPOKE,
     version=__version__,
+    # The tcat-* libraries whose source is part of this tool's identity. Declared,
+    # and a test asserts the declaration covers the measured import closure.
+    libraries=("tcat_kinetics", "tcat_fit"),  # tcat_fit for ONE dataclass (JointFitResult); the debt is named at the import
     name="tcat-design",
     prefix="design",
     help="Rank candidate PRBS experiments against the current posterior.",
