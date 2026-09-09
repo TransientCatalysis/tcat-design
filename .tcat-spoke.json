@@ -1,0 +1,19 @@
+{
+  "standard_version": "0.3.0",
+  "spoke_id": "tcat-design",
+  "kind": "analysis",
+  "name": "tcat-design",
+  "stewards": [
+    {
+      "name": "A. J. Medford",
+      "institution": "Georgia Institute of Technology",
+      "role": "analysis_owner",
+      "github": "ajmedford",
+      "orcid": "0000-0001-8311-9581"
+    }
+  ],
+  "maturity": {
+    "rung": "working"
+  },
+  "notes": "Implements the declared tool `tcat-design`. Depends on tcat-fit for one dataclass (JointFitResult) -- recorded debt; the posterior type belongs in the kinetics library."
+}

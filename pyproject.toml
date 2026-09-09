@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tcat-design"
+version = "0.1.0"
+description = "tcat-design: model-based design of the next experiment from a fit's posterior (D, Ds, E criteria on a reduced full-rank information matrix with a proper box prior)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "A. J. Medford", email = "ajm@gatech.edu" }]
+# The tool standard for the SDK and declarations; tcat-* siblings are on GitHub, not
+# PyPI -- install them from git first (CI shows the order), or editable from a checkout.
+dependencies = [
+    "tcat-tool-standard>=0.5",
+    "tcat-kinetics>=0.1",
+    "tcat-fit>=0.1",
+]
+
+[project.optional-dependencies]
+fit = ["numpy", "scipy", "jax>=0.4", "discopt>=0.8"]
+dev = ["pytest>=7"]
+
+[project.scripts]
+# The canonical implementation of a declared tool claims the bare name; a competing
+# implementation takes a suffix (tcat-design-<lab>) and registers beside it in the
+# hub declaration. tcat-conform takes --as to say which declaration is implemented.
+tcat-design = "tcat_design.cli:design_main"
+
+[project.urls]
+Homepage = "https://github.com/TransientCatalysis/tcat-design"
+"Tool standard" = "https://github.com/TransientCatalysis/tcat-tool-standard"
+"Campaign that uses it" = "https://github.com/TransientCatalysis/tcat-analysis-coox"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"*" = ["*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "slow: a real fit against real data; minutes, not seconds",
+]

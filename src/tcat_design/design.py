@@ -36,7 +36,7 @@ from tcat_kinetics import waveform
 
 #: PROTOTYPE design bounds, derived from the observed envelope of the real
 #: campaigns rather than from reactor limits nobody has supplied. Each entry
-#: records its derivation. TO BE REPLACED by Rioux-lab limits (MFC range, valve
+#: records its derivation. To be superseded by Rioux-lab limits (MFC range, valve
 #: minimum dwell, furnace limits); the sign-off swaps numbers, not code. The
 #: whole table is hashed into every design artifact, so revised bounds produce
 #: distinguishable designs.

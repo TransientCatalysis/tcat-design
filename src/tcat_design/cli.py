@@ -30,7 +30,11 @@ from tcat_design import __version__  # noqa: E402
 from tcat_tool.sdk.contract import RunContext, Tool, ToolError, entry_point
 from . import design as design_mod
 from tcat_kinetics import mechanism as mech_mod
-from tcat_kinetics._cli import SPOKE, _short_name  # noqa: F401
+from tcat_kinetics._cli import _short_name  # noqa: F401
+
+#: This repository, stamped into every record this tool writes (not hashed:
+#: the identity is the source digest; this says where that source lives).
+SPOKE = "tcat-design"
 from tcat_kinetics.thermo_model import JOINT_PARAMETERISATIONS, build_from_spec
 from .criteria import DesignBudgetExceeded, greedy_campaign, predicted_divergence, score_candidates
 # DEBT (Stage 2): design reaches into the FITTER for one dataclass, to rebuild a
