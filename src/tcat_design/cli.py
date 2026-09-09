@@ -27,7 +27,7 @@ import json
 from pathlib import Path
 import numpy as np
 from tcat_design import __version__  # noqa: E402
-from tcat_analysis.sdk.contract import RunContext, Tool, ToolError, entry_point
+from tcat_tool.sdk.contract import RunContext, Tool, ToolError, entry_point
 from . import design as design_mod
 from tcat_kinetics import mechanism as mech_mod
 from tcat_kinetics._cli import SPOKE, _short_name  # noqa: F401
@@ -214,7 +214,7 @@ def _design(ctx: RunContext) -> None:
         + " Bounds are PROTOTYPE, derived from the measured campaign envelope "
           "and pending Rioux-lab sign-off -- see the design report."
     )
-    from tcat_standard import validate_protocol
+    from tcat_data import validate_protocol
     check = validate_protocol(winner)
     if not check.ok:
         raise ToolError(
@@ -415,7 +415,7 @@ def _design_discriminate(ctx: RunContext) -> None:
         + ", ".join(f"{k}: {v:.0f}" for k, v in best["z2_by_channel"].items())
         + "). The run whose outcome the two hypotheses disagree about most."
     )
-    from tcat_standard import validate_protocol
+    from tcat_data import validate_protocol
     check = validate_protocol(winner)
     if not check.ok:
         raise ToolError(
@@ -524,7 +524,7 @@ def _design_thermo(ctx: RunContext, mech, report, criterion) -> None:
         "a design variable under this parameterisation; the bounds are "
         "PROTOTYPE pending Rioux-lab sign-off."
     )
-    from tcat_standard import validate_protocol
+    from tcat_data import validate_protocol
     check = validate_protocol(winner)
     if not check.ok:
         raise ToolError(
