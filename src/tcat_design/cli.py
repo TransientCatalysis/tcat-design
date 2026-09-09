@@ -623,7 +623,7 @@ DESIGN = Tool(
     hashed_parameters=_design_hashed,
     artifact_name=_design_name,
     default_durability="durable",
-    notes="tcat-analysis-coox. Bayesian-augmented information, exact jacfwd "
+    notes="tcat-campaign-coox. Bayesian-augmented information, exact jacfwd "
           "sensitivities, PROTOTYPE bounds pending Rioux sign-off.",
 )
 
