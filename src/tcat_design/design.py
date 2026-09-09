@@ -29,8 +29,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import integrate as _int
-from . import waveform
+from tcat_kinetics import integrate as _int
+from tcat_kinetics import waveform
 
 # ---------------------------------------------------------------- bounds
 
@@ -188,7 +188,7 @@ def score_candidate(mech, candidate, *, free_estimate, prior_covariance,
     # that moved one without the other would be inconsistent rather than better.
     cmap = None
     if mech.derived_names:
-        from . import thermo
+        from tcat_kinetics import thermo
 
         cmap = thermo.closure_map(
             mech, float(candidate["base_conditions"]["temperature_K"]))
