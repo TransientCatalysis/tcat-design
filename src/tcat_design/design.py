@@ -31,6 +31,9 @@ import numpy as np
 
 from tcat_kinetics import integrate as _int
 from tcat_kinetics import waveform
+from tcat_kinetics.data import LOG10_SCALE_BOUNDS, constant_bounds
+
+from .criteria import box_information
 
 # ---------------------------------------------------------------- bounds
 
@@ -155,8 +158,70 @@ def _log_det(matrix):
     return float(value) if sign > 0 else float("inf")
 
 
+def parameter_bounds(mech):
+    """(lower, upper) over the full fitted vector: the constants, then the scale.
+
+    The same bounds the fitter enforces (`data.constant_bounds` from the
+    specification, `LOG10_SCALE_BOUNDS` for the site-count scale), so the box a
+    design treats as prior knowledge is exactly the box the fit was refused
+    outside -- not a second, drifting copy.
+    """
+    kb = constant_bounds(mech)
+    lower = np.concatenate([kb[:, 0], [LOG10_SCALE_BOUNDS[0]]])
+    upper = np.concatenate([kb[:, 1], [LOG10_SCALE_BOUNDS[1]]])
+    return lower, upper
+
+
+def _precision(covariance):
+    """Inverse of a covariance, dropping only NON-POSITIVE variance directions.
+
+    Not `np.linalg.pinv`, whose cutoff (1e-15 x the largest singular value)
+    discards the SMALLEST variances -- the best-determined directions, which
+    carry the largest precision. With one unlocated parameter at variance 1e12
+    the cutoff reaches 1e-3 and every well-determined constant loses its
+    information: measured 2026-09-24, a Ds gain that had converged to 7.88e4 as
+    the target's prior sd grew fell to 6.89e4 at sd 1e6. A variance that is
+    merely huge is a direction with near-zero precision, which the eigen-inverse
+    represents exactly; the box then bounds it.
+    """
+    cov = np.asarray(covariance, dtype=float)
+    w, vecs = np.linalg.eigh(0.5 * (cov + cov.T))
+    keep = w > 0
+    return (vecs[:, keep] / w[keep]) @ vecs[:, keep].T
+
+
+def bayesian_prior(prior_covariance, lower, upper, free_indices):
+    """(F_prior, V_prior) on the free set: the fit's curvature PLUS each box.
+
+    THE ONE DEFINITION of the per-temperature design's prior, shared by
+    `score_candidate` (predicted gain) and the closed DoE loop (realized gain),
+    because a predicted and a realized gain computed against different priors
+    are different quantities that happen to share a name.
+
+    Why the box: Ds is a determinant RATIO, so it is a number about information
+    only if the prior it divides by is proper -- fragile 44, fixed on the joint
+    path by `criteria.box_information` and, until 2026-09-24, missing here.
+    Measured on the notebook-1 posterior (B29 200 C, irreversible spec): the
+    single Ds target k4 entered with prior sd 52.8 decades, wider than its whole
+    21-decade box, so every one of 45 protocols reported a "gain" of 7.6e5 to
+    6.6e7 -- distance from unbounded, not information. With the box the gains
+    fall ~100x (7.8e3 to 6.8e5). The ranking on that grid did not change
+    (Spearman 1.0000), so the defect was in every reported magnitude rather
+    than in that decision; nothing guarantees the ranking survives on another
+    posterior, which is why the magnitudes are not the only reason to fix it.
+
+    `prior_covariance` is the FREE block, as `score_candidate` has always taken
+    it; `lower`/`upper` are full-length (see `parameter_bounds`).
+    """
+    f_data = _precision(prior_covariance)
+    f_prior = f_data + box_information(lower, upper, list(free_indices))
+    # f_prior is positive definite by construction (box term), so this is an
+    # inverse rather than a pseudo-inverse of a singular matrix.
+    return f_prior, np.linalg.inv(f_prior)
+
+
 def score_candidate(mech, candidate, *, free_estimate, prior_covariance,
-                    free_indices, target_positions, sigma2, dt):
+                    free_indices, target_positions, sigma2, dt, bounds):
     """Score one candidate protocol against the current posterior.
 
     `free_estimate` is the full fitted vector (log10 constants + scale);
@@ -170,6 +235,11 @@ def score_candidate(mech, candidate, *, free_estimate, prior_covariance,
     resulting prior determinant disagrees with the one a validation loop
     computes from the covariance directly. Two ways of writing the same
     quantity that disagree by decades is a bug that looks like a finding.
+
+    `bounds` is (lower, upper) over the full vector (`parameter_bounds(mech)`)
+    and is REQUIRED: the prior is `bayesian_prior`'s, fit curvature plus box,
+    and a default that silently dropped the box would reintroduce the
+    distance-from-unbounded gains it exists to remove.
     """
     _integrate, production = _int.compile_integrator(mech)
     n_k = mech.n_constants
@@ -206,10 +276,9 @@ def score_candidate(mech, candidate, *, free_estimate, prior_covariance,
     prediction = np.asarray(predict(free_values))
     jacobian = np.asarray(jax.jacfwd(predict)(free_values))
 
-    v_prior = np.asarray(prior_covariance, dtype=float)
+    f_prior, v_prior = bayesian_prior(prior_covariance, *bounds, free_indices)
     f_candidate = jacobian.T @ jacobian / sigma2
-    f_post = np.linalg.pinv(v_prior) + f_candidate
-    v_post = np.linalg.pinv(f_post)
+    v_post = np.linalg.inv(f_prior + f_candidate)
 
     t = list(target_positions)
     ds_prior = _log_det(v_prior[np.ix_(t, t)])
