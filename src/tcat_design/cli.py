@@ -36,7 +36,7 @@ from tcat_kinetics._cli import _short_name  # noqa: F401
 #: the identity is the source digest; this says where that source lives).
 SPOKE = "tcat-design"
 from tcat_kinetics.thermo_model import JOINT_PARAMETERISATIONS, build_from_spec
-from .criteria import DesignBudgetExceeded, greedy_campaign, predicted_divergence, score_candidates
+from .criteria import BOX_PRIOR_Z, DesignBudgetExceeded, greedy_campaign, predicted_divergence, score_candidates
 # DEBT (Stage 2): design reaches into the FITTER for one dataclass, to rebuild a
 # posterior from a fit's report. The shape it needs -- names, theta, covariance,
 # parameterisation -- is a property of the MODEL's posterior, not of the fitter, and
@@ -185,6 +185,7 @@ def _design(ctx: RunContext) -> None:
 
     sigma2 = _residual_variance(report)
     feed_o2 = _feed_o2(report)
+    bounds = design_mod.parameter_bounds(mech)
     grid = design_mod.candidate_grid(
         anchor_temperature_K=anchor["temperature_K"], feed_o2=feed_o2,
         seed=int(ctx.parameters.get("seed", 1)),
@@ -198,6 +199,7 @@ def _design(ctx: RunContext) -> None:
             free_estimate=estimate, prior_covariance=free_cov,
             free_indices=free_indices, target_positions=targets,
             sigma2=sigma2, dt=float(ctx.parameters.get("dt", 0.05)),
+            bounds=bounds,
         ))
         if (i + 1) % 40 == 0:
             ctx.log(f"  {i + 1}/{len(grid)}")
@@ -238,6 +240,16 @@ def _design(ctx: RunContext) -> None:
         "pinned": [{"name": p.name, "reason": p.reason} for p in pins],
         "ds_targets": [names[free_indices[t]] for t in targets],
         "residual_variance": sigma2,
+        # What the Ds gains are ratios against. Recorded so a consumer that
+        # re-derives a gain (pipeline/run_doe_loop.py) can use the same prior
+        # instead of a second opinion -- see design.bayesian_prior.
+        "prior": {
+            "form": "fit-covariance-plus-box",
+            "box_z": BOX_PRIOR_Z,
+            "free_parameters": [names[i] for i in free_indices],
+            "lower": [float(bounds[0][i]) for i in free_indices],
+            "upper": [float(bounds[1][i]) for i in free_indices],
+        },
         "bounds": design_mod.PROTOTYPE_BOUNDS,
         "n_candidates": len(scores),
         "n_inert_candidates": len(inert),
