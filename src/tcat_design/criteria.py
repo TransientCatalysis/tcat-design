@@ -125,7 +125,7 @@ def score_candidates(model, result, candidates, *, targets, tau, dt=0.1,
     import jax
     import jax.numpy as jnp
 
-    _integrate, production = _int.compile_integrator(model.mech)
+    _integrate, production = model.integrator()
     clean = _int.clean_surface(model.mech)
     _, _, _, _, iscale = model.slices()
 
@@ -373,7 +373,7 @@ def predicted_divergence(competitors, candidates, *, dt=0.1,
     tau = max(c[3] for c in competitors)
     compiled = []
     for model, result, _s2, _tau in competitors:
-        _integrate, production = _int.compile_integrator(model.mech)
+        _integrate, production = model.integrator()
         compiled.append((model, result, production,
                          _int.clean_surface(model.mech)))
 
