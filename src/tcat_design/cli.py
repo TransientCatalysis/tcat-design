@@ -29,6 +29,7 @@ import numpy as np
 from tcat_design import __version__  # noqa: E402
 from tcat_tool.sdk.contract import RunContext, Tool, ToolError, entry_point
 from . import design as design_mod
+from . import rig
 from tcat_kinetics import mechanism as mech_mod
 from tcat_kinetics._cli import _short_name  # noqa: F401
 
@@ -55,9 +56,14 @@ def _design_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--dt", type=float, default=0.05,
                    help="integration timestep for candidate simulation")
     p.add_argument("--bounds", default="prototype-2026-08-25",
-                   help="which design-bounds table to use")
+                   help="which design-bounds table to use: prototype-2026-08-25 (inferred "
+                        "from the 2025 runs) or rioux-2026-10-08 (the rig as PSU described "
+                        "it: two streams, response constraints, schedule)")
     p.add_argument("--seed", type=int, default=1,
                    help="LFSR seed proposed for every candidate")
+    p.add_argument("--rig-temperature-K", type=float, default=None,
+                   help="the rig's CURRENT temperature; with it the ranking is information "
+                        "per wall-clock hour (ramp + run + refit), without it by gain alone")
 
 
 def _design_hashed(args, params: dict) -> dict:
@@ -85,7 +91,97 @@ def _design_hashed(args, params: dict) -> dict:
     out.setdefault("dt", args.dt)
     out.setdefault("bounds", args.bounds)
     out.setdefault("seed", args.seed)
+    # The rig temperature changes the RANKING (it sets every ramp), so it is hashed;
+    # absent it is canonicalised away, and the design ranks by gain alone.
+    if args.rig_temperature_K is not None:
+        out.setdefault("rig_temperature_K", args.rig_temperature_K)
     return out
+
+
+#: Every parameter this tool reads. An unknown one is refused rather than hashed and
+#: ignored (fragile 47: a hashed parameter must be READ), and the refusal names the
+#: one case someone will try: a reduced mass set, which no calibration can consume
+#: (tcat-calibrate-ms#8).
+KNOWN_PARAMETERS = frozenset({
+    "criterion", "protocol", "n_candidates", "dt", "bounds", "seed",
+    "design_budget_s", "rig_temperature_K",
+})
+
+
+def _check_parameters(ctx: RunContext) -> None:
+    unknown = sorted(set(ctx.parameters) - KNOWN_PARAMETERS)
+    if not unknown:
+        return
+    hint = ""
+    if any(k in ("masses", "sampling_masses", "mass_subset", "dwell_ms", "sampling_period_s")
+           for k in unknown):
+        hint = (" Sampling a subset of masses faster is refused by design: the closure "
+                "calibration normalises over all five masses, argon reconstructs the inlet "
+                "and CO corrects the CO2 channel, so no calibration exists for a reduced "
+                "set (tcat-calibrate-ms#8).")
+    raise ToolError(f"unknown parameter(s) {unknown}; this tool reads "
+                    f"{sorted(KNOWN_PARAMETERS)}.{hint}")
+
+
+def _rig_temperature(ctx: RunContext):
+    value = ctx.parameters.get("rig_temperature_K")
+    return None if value is None else float(value)
+
+
+def _table(ctx: RunContext):
+    name = str(ctx.parameters.get("bounds", "prototype-2026-08-25"))
+    try:
+        return name, rig.bounds_table(name)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+
+
+def _grid_for(name, table, *, temperatures_K, feed_o2, seed):
+    """The candidate grid under a table: streams where the table has them, else the
+    prototype enumeration over the table's own temperature box."""
+    if "streams" in table:
+        return rig.candidate_grid_streams(table, temperatures_K, seed=seed)
+    return design_mod.candidate_grid(anchor_temperature_K=max(temperatures_K),
+                                     feed_o2=feed_o2, seed=seed, bounds=table)
+
+
+def _window(ctx, table, metrics_at, *, log, gas_names):
+    """The admissible temperature window under a table with response constraints, or
+    None for a table without them (its own temperature box is the grid)."""
+    if "response_constraints" not in table:
+        return None
+    window = rig.temperature_window(table, metrics_at,
+                                    evaluable_K=rig.evaluable_temperatures(gas_names))
+    if window.get("empty"):
+        raise ToolError(
+            "no temperature satisfies the rig's response constraints at this posterior: "
+            f"{window['why']}. Evaluated: {json.dumps(window['evaluated'])}")
+    log(f"admissible window {window['low_K'] - 273.15:.0f}-{window['high_K'] - 273.15:.0f} C "
+        f"(CO2 plateau >= {window['floor_mol_frac']:.0e}, conversion <= {window['conversion_max']:.2f})")
+    return window
+
+
+def _reference_candidate(table, temperature_K, feed_o2, seed):
+    """One waveform at nominal flows, used only to cut the temperature window."""
+    streams = table["streams"]
+    cands = rig.candidate_grid_streams(
+        {**table, "streams": {**streams, "grid_sccm": {
+            "continuous": [streams["continuous"]["nominal_sccm"]],
+            "pulsed": [streams["pulsed"]["nominal_sccm"]]}},
+         "bit_period_s": {"low": 2.0, "high": 2.0},
+         "register_length": {"low": 5, "high": 5}},
+        [temperature_K], seed=seed)
+    assert len(cands) == 1
+    return cands[0]
+
+
+def _rank_rows(rows, table, rig_temperature_K):
+    """Attach the schedule and the information rate to ranking rows, in place."""
+    for row in rows:
+        sched = rig.schedule(table, row["_candidate"], rig_temperature_K)
+        row["schedule_min"] = {k: v for k, v in sched.items()}
+        row["information_rate_per_h"] = rig.information_rate(row["_gain"], sched["total_min"])
+    return rows
 
 
 def _design_name(_args, inputs) -> str:
@@ -112,6 +208,7 @@ def _design(ctx: RunContext) -> None:
     posterior, and re-deriving it from the chain is what keeps a design from
     being computed against a mechanism the fit never used.
     """
+    _check_parameters(ctx)
     criterion = ctx.parameters.get("criterion", "ds-optimal")
     if criterion == "max-discrimination":
         _design_discriminate(ctx)
@@ -186,26 +283,59 @@ def _design(ctx: RunContext) -> None:
     sigma2 = _residual_variance(report)
     feed_o2 = _feed_o2(report)
     bounds = design_mod.parameter_bounds(mech)
-    grid = design_mod.candidate_grid(
-        anchor_temperature_K=anchor["temperature_K"], feed_o2=feed_o2,
-        seed=int(ctx.parameters.get("seed", 1)),
-    )[: int(ctx.parameters.get("n_candidates", 240))]
-    ctx.log(f"scoring {len(grid)} candidates (sigma^2 = {sigma2:.3e})")
+    seed = int(ctx.parameters.get("seed", 1))
+    dt = float(ctx.parameters.get("dt", 0.05))
+    table_name, table = _table(ctx)
+    rig_T = _rig_temperature(ctx)
 
-    scores = []
-    for i, candidate in enumerate(grid):
-        scores.append(design_mod.score_candidate(
+    def score(candidate):
+        return design_mod.score_candidate(
             mech, candidate,
             free_estimate=estimate, prior_covariance=free_cov,
             free_indices=free_indices, target_positions=targets,
-            sigma2=sigma2, dt=float(ctx.parameters.get("dt", 0.05)),
-            bounds=bounds,
-        ))
+            sigma2=sigma2, dt=dt, bounds=bounds, table=table)
+
+    window = None
+    if "response_constraints" in table:
+        # A per-temperature posterior has no model of a rate constant at an unvisited
+        # temperature: score_candidate holds the constants while the closure re-derives
+        # the reverse ones, so a window cut from THAT model runs from room temperature
+        # to the gas tables' edge and says nothing. The grid keeps the temperatures the
+        # fit saw; each candidate is still held to the floor and the cap there.
+        temps = sorted({float(r["temperature_K"]) for r in report["runs"]})
+        window = {"note": "per-temperature posterior: the grid holds the fitted "
+                          "temperatures; temperature is a design variable only under a "
+                          "joint (thermodynamic) posterior", "temperatures_K": temps}
+    else:
+        temps = list(np.linspace(table["temperature_K"]["low"], table["temperature_K"]["high"], 4))
+    full_grid = _grid_for(table_name, table, temperatures_K=temps, feed_o2=feed_o2, seed=seed)
+    grid = rig.thin(full_grid, int(ctx.parameters.get("n_candidates", 240)))
+    ctx.log(f"scoring {len(grid)} of {len(full_grid)} candidates under {table_name} "
+            f"(sigma^2 = {sigma2:.3e})")
+
+    scores = []
+    for i, candidate in enumerate(grid):
+        scores.append(score(candidate))
         if (i + 1) % 40 == 0:
             ctx.log(f"  {i + 1}/{len(grid)}")
 
+    refused = [s for s in scores if s.response and not s.response["admissible"]]
+    admitted = [s for s in scores if not (s.response and not s.response["admissible"])]
+    if not admitted:
+        raise ToolError(
+            f"every one of {len(scores)} candidates was refused by the rig table "
+            f"{table_name}: " + "; ".join(sorted({s.response["refusal"] for s in refused})[:3]))
     key = CRITERION_KEYS[criterion]
-    ranked = sorted(scores, key=lambda s: getattr(s, key))
+    ranked = sorted(admitted, key=lambda s: getattr(s, key))
+    ranked_by = f"{criterion} ({key})"
+    if rig_T is not None:
+        # Information per hour: the gain's log over the ramp + run + refit. The Ds gain
+        # is the ratio every criterion here reduces to for a time-aware comparison.
+        def rate(s):
+            r = rig.information_rate(s.ds_gain, rig.schedule(table, s.candidate, rig_T)["total_min"])
+            return -r if r is not None else float("inf")
+        ranked = sorted(admitted, key=rate)
+        ranked_by = f"information rate per hour from the rig at {rig_T - 273.15:.0f} C"
     best = ranked[0]
 
     winner = dict(best.candidate)
@@ -217,8 +347,8 @@ def _design(ctx: RunContext) -> None:
         + ("PINNED for this design: "
            + "; ".join(f"{p.name} ({p.reason})" for p in pins)
            if pins else "No parameters needed pinning.")
-        + " Bounds are PROTOTYPE, derived from the measured campaign envelope "
-          "and pending Rioux-lab sign-off -- see the design report."
+        + f" Bounds table {table_name}: {table['_provenance']}"
+        + f" Ranked by {ranked_by}."
     )
     from tcat_data import validate_protocol
     check = validate_protocol(winner)
@@ -231,7 +361,22 @@ def _design(ctx: RunContext) -> None:
     (ctx.workdir / "protocol.json").write_text(
         json.dumps(winner, indent=2) + "\n", encoding="utf-8")
 
-    inert = [s for s in scores if s.dir_ratio < 1.0]
+    inert = [s for s in admitted if s.dir_ratio < 1.0]
+    rows = _rank_rows([{
+        "rank": i + 1,
+        "temperature_C": s.candidate["base_conditions"]["temperature_K"] - 273.15,
+        "bit_period_s": s.candidate["parameters"]["waveform"]["bit_period_s"],
+        "register_length": s.candidate["parameters"]["waveform"]["register_length"],
+        "high_mol_frac": s.candidate["parameters"]["high_mol_frac"],
+        "streams_sccm": _streams_of(s.candidate),
+        "log_det_v_post": s.log_det_v_post,
+        "ds_log_det_v_targets": s.ds_log_det_v_targets,
+        "e_max_eig_v": s.e_max_eig_v,
+        "ds_gain": s.ds_gain,
+        "dir_ratio": s.dir_ratio,
+        "response": s.response,
+        "_candidate": s.candidate, "_gain": s.ds_gain,
+    } for i, s in enumerate(ranked[:20])], table, rig_T)
     (ctx.workdir / "design-report.json").write_text(json.dumps({
         "criterion": criterion,
         "spec_id": mech.spec_id,
@@ -250,29 +395,22 @@ def _design(ctx: RunContext) -> None:
             "lower": [float(bounds[0][i]) for i in free_indices],
             "upper": [float(bounds[1][i]) for i in free_indices],
         },
-        "bounds": design_mod.PROTOTYPE_BOUNDS,
+        "bounds_name": table_name,
+        "bounds": table,
+        "temperature_window": window,
+        "rig_temperature_K": rig_T,
+        "ranked_by": ranked_by,
         "n_candidates": len(scores),
+        "n_candidates_in_grid": len(full_grid),
+        "n_refused": len(refused),
+        "refusals": _refusal_counts(s.response for s in refused),
         "n_inert_candidates": len(inert),
         "inert_note": (
             "A candidate whose predicted observable never moves more than ~1 "
             "sigma cannot identify anything, whatever its determinant says. "
             "Counted here as a triage check on the grid, not silently dropped."
         ),
-        "ranking": [
-            {
-                "rank": i + 1,
-                "temperature_C": s.candidate["base_conditions"]["temperature_K"] - 273.15,
-                "bit_period_s": s.candidate["parameters"]["waveform"]["bit_period_s"],
-                "register_length": s.candidate["parameters"]["waveform"]["register_length"],
-                "high_mol_frac": s.candidate["parameters"]["high_mol_frac"],
-                "log_det_v_post": s.log_det_v_post,
-                "ds_log_det_v_targets": s.ds_log_det_v_targets,
-                "e_max_eig_v": s.e_max_eig_v,
-                "ds_gain": s.ds_gain,
-                "dir_ratio": s.dir_ratio,
-            }
-            for i, s in enumerate(ranked[:20])
-        ],
+        "ranking": [{k: v for k, v in row.items() if not k.startswith("_")} for row in rows],
         "caveats": (
             "Local design at the current estimate: the information matrix is "
             "evaluated where the fit landed, so a design is only as good as that "
@@ -334,6 +472,45 @@ def _residual_variance(report):
 
 def _feed_o2(report):
     return 0.195
+
+
+def _streams_of(candidate):
+    streams = candidate["base_conditions"].get("streams")
+    if not streams:
+        return None
+    return {"continuous": streams["continuous"]["sccm"], "pulsed": streams["pulsed"]["sccm"]}
+
+
+def _refusal_counts(responses):
+    counts: dict[str, int] = {}
+    for r in responses:
+        for reason in (r.get("refusal") or "").split("; "):
+            # Keep the reason's kind, not its numbers, so the counts aggregate.
+            kind = "below the MS floor" if "below the MS floor" in reason else (
+                "over the isothermal rule" if "isothermal" in reason else reason)
+            counts[kind] = counts.get(kind, 0) + 1
+    return counts
+
+
+def _thermo_response(model, result, table, candidate, dt):
+    """`rig.response` for one candidate under a joint posterior, forward model only."""
+    import jax.numpy as jnp
+    from tcat_kinetics import integrate as _int
+    from tcat_kinetics import thermo
+    from tcat_kinetics.thermo_model import _effective_gas
+
+    _integrate, production = model.integrator()
+    clean = _int.clean_surface(model.mech)
+    iscale = model.slices()[4]
+    t_K = float(candidate["base_conditions"]["temperature_K"])
+    gas = np.array([thermo.gas_gibbs(name, t_K) for name in model.mech.gas])
+    gas_term = _effective_gas(model) @ gas
+    y_np = rig.forcing(model.mech, candidate, dt)
+    y = jnp.asarray(y_np)
+    theta = jnp.asarray(result.theta)
+    k = 10.0 ** model.log10_constants(theta, t_K, gas_term)
+    pred = np.asarray(10.0 ** theta[iscale] * production(k, y, dt, clean, "CO2"))
+    return rig.response(table, candidate, y_np, pred, model.mech.gas)
 
 
 class _TemperatureStub:
@@ -406,12 +583,19 @@ def _design_discriminate(ctx: RunContext) -> None:
     n_cap = int(ctx.parameters.get("n_candidates", 240))
     dt = float(ctx.parameters.get("dt", 0.05))
     seed = int(ctx.parameters.get("seed", 1))
+    table_name, table = _table(ctx)
+    if "streams" in table:
+        raise ToolError(
+            f"criterion=max-discrimination runs on the prototype grid only; under "
+            f"{table_name} the zero-O2 contrast is not a flow the rig's fixed cylinders "
+            "can deliver in a session, and a discrimination grid over the two streams is "
+            "not written. Pass --bounds prototype-2026-08-25.")
     # The measured feed AND zero oxygen. The zero-O2 half is the point: it is
     # the candidate family every CO2-information criterion scores at zero.
     grid = []
     for o2 in (feed_o2, 0.0):
-        grid.extend(design_mod.candidate_grid(
-            anchor_temperature_K=anchor_T, feed_o2=o2, seed=seed)[:n_cap])
+        grid.extend(rig.thin(design_mod.candidate_grid(
+            anchor_temperature_K=anchor_T, feed_o2=o2, seed=seed, bounds=table), n_cap))
     ctx.log(f"scoring {len(grid)} candidates ({n_cap} at feed O2, "
             f"{len(grid) - n_cap} at zero O2) on CO2 + CO outlets")
 
@@ -503,16 +687,28 @@ def _design_thermo(ctx: RunContext, mech, report, criterion) -> None:
 
     model, result = _posterior_from_report(mech, report)
     tau = float(report["tau_samples"])
+    seed = int(ctx.parameters.get("seed", 1))
+    dt = float(ctx.parameters.get("dt", 0.05))
+    feed_o2 = float(report["feed_o2_mol_frac"])
+    table_name, table = _table(ctx)
+    rig_T = _rig_temperature(ctx)
 
-    grid = design_mod.candidate_grid(
-        anchor_temperature_K=max(report["run_temperatures_K"]),
-        feed_o2=float(report["feed_o2_mol_frac"]),
-        seed=int(ctx.parameters.get("seed", 1)),
-    )[: int(ctx.parameters.get("n_candidates", 240))]
+    if "response_constraints" in table:
+        def metrics_at(T):
+            ref = _reference_candidate(table, T, feed_o2, seed)
+            resp = _thermo_response(model, result, table, ref, dt)
+            return resp.get("plateau_product_mol_frac", float("nan")), resp.get("plateau_conversion", float("nan"))
+        window = _window(ctx, table, metrics_at, log=ctx.log, gas_names=model.mech.gas)
+        temps = rig.window_temperatures(window, table["temperature_grid_points"]["value"])
+    else:
+        window = None
+        temps = list(np.linspace(table["temperature_K"]["low"], table["temperature_K"]["high"], 4))
+    full_grid = _grid_for(table_name, table, temperatures_K=temps, feed_o2=feed_o2, seed=seed)
+    grid = rig.thin(full_grid, int(ctx.parameters.get("n_candidates", 240)))
     targets = [i for i, n in enumerate(model.names)
                if n.startswith(("dH_", "dS_"))]
-    ctx.log(f"scoring {len(grid)} candidates over the thermochemistry block "
-            f"(tau={tau:.1f})")
+    ctx.log(f"scoring {len(grid)} of {len(full_grid)} candidates under {table_name} over "
+            f"the thermochemistry block (tau={tau:.1f})")
 
     # A wall-clock budget that REFUSES rather than truncates. Truncating would
     # make the artifact's content depend on machine speed while its id did not,
@@ -521,24 +717,38 @@ def _design_thermo(ctx: RunContext, mech, report, criterion) -> None:
     # cannot change what a committed artifact says.
     try:
         scored, prior_sd, reduction = score_candidates(
-            model, result, grid, targets=targets, tau=tau,
-            dt=float(ctx.parameters.get("dt", 0.05)),
+            model, result, grid, targets=targets, tau=tau, dt=dt,
             budget_s=float(ctx.parameters.get("design_budget_s", 900.0)),
-            log=ctx.log)
+            log=ctx.log, table=table)
     except DesignBudgetExceeded as exc:
         raise ToolError(str(exc)) from exc
+    refused = [s for s in scored if s.get("response") and not s["response"]["admissible"]]
+    admitted = [s for s in scored if s not in refused]
+    if not admitted:
+        raise ToolError(
+            f"every one of {len(scored)} candidates was refused by the rig table "
+            f"{table_name}: " + "; ".join(sorted({s["response"]["refusal"] for s in refused})[:3]))
     sequence, final_sd = greedy_campaign(
-        result, scored, targets=targets, tau=tau, n_runs=3,
+        result, admitted, targets=targets, tau=tau, n_runs=3,
         free=reduction["free"], f_prior=reduction["f_prior"])
-    best = scored[0]
+    ranked = list(admitted)  # score_candidates sorts by gain
+    ranked_by = "ds gain per target"
+    if rig_T is not None:
+        def rate(s):
+            r = rig.information_rate(s["ds_gain_per_target"],
+                                     rig.schedule(table, s["candidate"], rig_T)["total_min"])
+            return -r if r is not None else float("inf")
+        ranked = sorted(admitted, key=rate)
+        ranked_by = f"information rate per hour from the rig at {rig_T - 273.15:.0f} C"
+    best = ranked[0]
 
     winner = dict(best["candidate"])
     winner["notes"] = (
-        f"DESIGNED by tcat-design-coox ({report.get('parameterisation')} posterior, "
+        f"DESIGNED by tcat-design ({report.get('parameterisation')} posterior, "
         f"ds-optimal over the thermochemistry block) against {ctx.inputs[0]}. "
-        f"Ds gain per target {best['ds_gain_per_target']:.2f}x. Temperature is "
-        "a design variable under this parameterisation; the bounds are "
-        "PROTOTYPE pending Rioux-lab sign-off."
+        f"Ds gain per target {best['ds_gain_per_target']:.2f}x; ranked by {ranked_by}. "
+        "Temperature is a design variable under this parameterisation. "
+        f"Bounds table {table_name}: {table['_provenance']}"
     )
     from tcat_data import validate_protocol
     check = validate_protocol(winner)
@@ -559,8 +769,15 @@ def _design_thermo(ctx: RunContext, mech, report, criterion) -> None:
         "parameters": list(model.names),
         "ds_targets": [model.names[i] for i in usable],
         "tau_samples": tau,
-        "bounds": design_mod.PROTOTYPE_BOUNDS,
+        "bounds_name": table_name,
+        "bounds": table,
+        "temperature_window": window,
+        "rig_temperature_K": rig_T,
+        "ranked_by": ranked_by,
         "n_candidates": len(scored),
+        "n_candidates_in_grid": len(full_grid),
+        "n_refused": len(refused),
+        "refusals": _refusal_counts(s["response"] for s in refused),
         # What the criterion RESTS ON, beside what it recommends. `held` is the
         # leave-out set the estimates are biased by; `bounded_by_box_not_data`
         # names the parameters the data has not located inside their own
@@ -572,16 +789,22 @@ def _design_thermo(ctx: RunContext, mech, report, criterion) -> None:
         "prior": ("fit covariance + maximum-entropy Gaussian matched to each "
                   "parameter's admissible range (Chaloner & Verdinelli 1995; "
                   "Franceschini & Macchietto 2008)"),
-        "ranking": [
+        "ranking": [{k: v for k, v in row.items() if not k.startswith("_")} for row in _rank_rows([
             {"rank": i + 1,
              "temperature_C": s["candidate"]["base_conditions"]["temperature_K"] - 273.15,
              "bit_period_s": s["candidate"]["parameters"]["waveform"]["bit_period_s"],
              "register_length": s["candidate"]["parameters"]["waveform"]["register_length"],
              "high_mol_frac": s["candidate"]["parameters"]["high_mol_frac"],
+             "streams_sccm": _streams_of(s["candidate"]),
              "ds_gain_per_target": s["ds_gain_per_target"],
-             "dir_ratio": s["dir_ratio"]}
-            for i, s in enumerate(scored[:20])
-        ],
+             "dir_ratio": s["dir_ratio"],
+             "response": s.get("response", {}),
+             "_candidate": s["candidate"], "_gain": s["ds_gain_per_target"]}
+            for i, s in enumerate(ranked[:20])], table, rig_T)],
+        "greedy_campaign_note": (
+            "Three runs chosen one after another by gain alone, each against the posterior "
+            "the previous one leaves: NOT time-aware, kept for the interval forecast below. "
+            "The recommendation is protocol.json, one next run."),
         "greedy_campaign": [
             {"run": i + 1,
              "temperature_C": pick["candidate"]["base_conditions"]["temperature_K"] - 273.15,
@@ -635,8 +858,9 @@ DESIGN = Tool(
     hashed_parameters=_design_hashed,
     artifact_name=_design_name,
     default_durability="durable",
-    notes="tcat-campaign-coox. Bayesian-augmented information, exact jacfwd "
-          "sensitivities, PROTOTYPE bounds pending Rioux sign-off.",
+    notes="Bayesian-augmented information, exact jacfwd sensitivities; design-bounds "
+          "tables by name (prototype-2026-08-25, rioux-2026-10-08), response constraints "
+          "and a wall-clock schedule under the rig table.",
 )
 
 

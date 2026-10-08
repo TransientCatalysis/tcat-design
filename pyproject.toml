@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tcat-design"
-version = "0.1.0"
+version = "0.2.0"
 description = "tcat-design: model-based design of the next experiment from a fit's posterior (D, Ds, E criteria on a reduced full-rank information matrix with a proper box prior)."
 readme = "README.md"
 requires-python = ">=3.11"
