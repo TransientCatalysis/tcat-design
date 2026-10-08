@@ -38,12 +38,7 @@ from tcat_kinetics._cli import _short_name  # noqa: F401
 SPOKE = "tcat-design"
 from tcat_kinetics.thermo_model import JOINT_PARAMETERISATIONS, build_from_spec
 from .criteria import BOX_PRIOR_Z, DesignBudgetExceeded, greedy_campaign, predicted_divergence, score_candidates
-# DEBT (Stage 2): design reaches into the FITTER for one dataclass, to rebuild a
-# posterior from a fit's report. The shape it needs -- names, theta, covariance,
-# parameterisation -- is a property of the MODEL's posterior, not of the fitter, and
-# belongs in tcat_kinetics as a `Posterior` that both produce and consume. Until
-# then this is the one line that makes tcat_fit part of tcat_design's closure.
-from tcat_fit.joint import JointFitResult
+from .posterior import Posterior
 
 
 def _design_arguments(p: argparse.ArgumentParser) -> None:
@@ -525,13 +520,7 @@ def _posterior_from_report(mech, report):
     """Rebuild the (model, result) pair a joint fit's report describes."""
     stubs = [_TemperatureStub(t) for t in report["run_temperatures_K"]]
     model = build_from_spec(mech, stubs)
-    result = JointFitResult(
-        theta=np.asarray(report["theta"], dtype=float),
-        covariance=np.asarray(report["covariance"], dtype=float),
-        names=tuple(report["parameters"]),
-        per_run_r2=list(report["per_run_r_squared"]),
-        rss=float(report["rss"]), n_points=int(report["n_points"]),
-        converged=True, message="")
+    result = Posterior.from_report(report)
     return model, result
 
 
@@ -843,7 +832,7 @@ DESIGN = Tool(
     version=__version__,
     # The tcat-* libraries whose source is part of this tool's identity. Declared,
     # and a test asserts the declaration covers the measured import closure.
-    libraries=("tcat_kinetics", "tcat_fit"),  # tcat_fit for ONE dataclass (JointFitResult); the debt is named at the import
+    libraries=("tcat_kinetics",),
     name="tcat-design",
     prefix="design",
     help="Rank candidate PRBS experiments against the current posterior.",

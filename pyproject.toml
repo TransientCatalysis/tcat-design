@@ -15,7 +15,6 @@ authors = [{ name = "A. J. Medford", email = "ajm@gatech.edu" }]
 dependencies = [
     "tcat-tool-standard>=0.5",
     "tcat-kinetics>=0.1",
-    "tcat-fit>=0.1",
 ]
 
 [project.optional-dependencies]

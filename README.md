@@ -10,7 +10,6 @@ A **tool spoke**: one CLI, `tcat-design`, implementing the declared tool `tcat-d
 pip install "git+https://github.com/TransientCatalysis/tcat-data-standard.git@main"
 pip install "git+https://github.com/TransientCatalysis/tcat-tool-standard.git@main"   # private: token
 pip install "git+https://github.com/TransientCatalysis/tcat-kinetics.git@main"
-pip install "git+https://github.com/TransientCatalysis/tcat-fit.git@main"
 pip install -e ".[fit,dev]"
 ```
 
