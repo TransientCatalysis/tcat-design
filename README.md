@@ -41,7 +41,7 @@ Under the rig table the temperature grid is cut from the window where a referenc
 satisfies both constraints (`src/tcat_design/rig.py`), candidates are enumerated over the two
 stream flows (compositions and total flow derive from them, and the O2 fraction dips while the
 pulse is open), a refused candidate is reported with its reason and never costs a Jacobian, and
-with `--rig-temperature-K` the ranking is **information per wall-clock hour** (log gain over
+with `--rig-temperature-k` the ranking is **information per wall-clock hour** (log gain over
 ramp + run + refit) rather than gain alone. `n_candidates` thins the grid by an even stride,
 never by taking its head. Sampling a subset of masses is refused by name: no calibration can
 consume it (tcat-calibrate-ms#8). `criterion=max-discrimination` runs on the prototype grid only.

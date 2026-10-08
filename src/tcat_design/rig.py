@@ -368,7 +368,7 @@ def window_temperatures(window: dict, n: int) -> list[float]:
 # ------------------------------------------------------------------ schedule
 
 
-def schedule(bounds: dict, candidate: dict, rig_temperature_K: float | None) -> dict:
+def schedule(bounds: dict, candidate: dict, rig_temperature_k: float | None) -> dict:
     """Wall-clock cost of running this candidate next, in minutes, from the table's rates.
 
     The ramp is charged from the rig's CURRENT temperature when it is given, heating and
@@ -383,8 +383,8 @@ def schedule(bounds: dict, candidate: dict, rig_temperature_K: float | None) -> 
         return {"run_min": run_min, "ramp_min": None, "refit_min": None, "total_min": None}
     run_min += float(sc["run_overhead_min"])
     ramp = None
-    if rig_temperature_K is not None:
-        dT = float(candidate["base_conditions"]["temperature_K"]) - float(rig_temperature_K)
+    if rig_temperature_k is not None:
+        dT = float(candidate["base_conditions"]["temperature_K"]) - float(rig_temperature_k)
         per10 = sc["heat_min_per_10K"] if dT >= 0 else sc["cool_min_per_10K"]
         ramp = float(per10 * (abs(dT) / 10.0) ** sc["ramp_exponent"])
     total = None if ramp is None else ramp + run_min + float(sc["refit_min"])
