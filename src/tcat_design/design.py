@@ -34,6 +34,7 @@ from tcat_kinetics import waveform
 from tcat_kinetics.data import LOG10_SCALE_BOUNDS, constant_bounds
 
 from .criteria import box_information
+from . import rig
 
 # ---------------------------------------------------------------- bounds
 
@@ -41,6 +42,10 @@ from .criteria import box_information
 #: campaigns rather than from reactor limits nobody has supplied. Each entry
 #: records its derivation. To be superseded by Rioux-lab limits (MFC range, valve
 #: minimum dwell, furnace limits); the sign-off swaps numbers, not code. The
+#: sign-off ARRIVED on 2026-10-08 (Dataerai `experimental_data/PSU/RIG.md`): room T to
+#: 500 C with the practical limits set by the MS floor and the ~10% conversion rule,
+#: 1 s valve floor with no ceiling, two premixed streams each variable ±50%. The
+#: successor table (`rioux-2026-10-08`) is owed; this one stays, hashed by name. The
 #: whole table is hashed into every design artifact, so revised bounds produce
 #: distinguishable designs.
 PROTOTYPE_BOUNDS = {
@@ -151,6 +156,9 @@ class DesignScore:
     dir_ratio: float               # triage: candidates with DIR << 1 are inert
     ds_gain: float                 # det(V_prior[t])/det(V_post[t]), >= 1
     predicted: dict = field(default_factory=dict)
+    #: `rig.response`: the table's constraints read on the predicted trace. A candidate
+    #: refused there never had its Jacobian computed and carries inf criteria.
+    response: dict = field(default_factory=dict)
 
 
 def _log_det(matrix):
@@ -221,8 +229,13 @@ def bayesian_prior(prior_covariance, lower, upper, free_indices):
 
 
 def score_candidate(mech, candidate, *, free_estimate, prior_covariance,
-                    free_indices, target_positions, sigma2, dt, bounds):
+                    free_indices, target_positions, sigma2, dt, bounds, table=None):
     """Score one candidate protocol against the current posterior.
+
+    `table` is the design-bounds table (`rig.bounds_table`); when it carries response
+    constraints the prediction is tested against them FIRST and a refused candidate
+    returns without a Jacobian, which is both the cheap order and the honest one: a
+    candidate the rig cannot measure has no information to rank.
 
     `free_estimate` is the full fitted vector (log10 constants + scale);
     `free_indices` are the positions NOT pinned; `prior_covariance` is the
@@ -245,8 +258,8 @@ def score_candidate(mech, candidate, *, free_estimate, prior_covariance,
     n_k = mech.n_constants
     theta0 = _int.clean_surface(mech)
 
-    y = jnp.asarray(waveform.synthesize(mech, candidate["parameters"],
-                                        candidate["base_conditions"], dt))
+    y_np = rig.forcing(mech, candidate, dt)
+    y = jnp.asarray(y_np)
     full = jnp.asarray(free_estimate)
     free_idx = jnp.asarray(free_indices)
 
@@ -274,6 +287,11 @@ def score_candidate(mech, candidate, *, free_estimate, prior_covariance,
 
     free_values = jnp.asarray(np.asarray(free_estimate)[free_indices])
     prediction = np.asarray(predict(free_values))
+    resp = rig.response(table, candidate, y_np, prediction, mech.gas) if table else {}
+    if resp and not resp["admissible"]:
+        return DesignScore(candidate=candidate, log_det_v_post=float("inf"),
+                           ds_log_det_v_targets=float("inf"), e_max_eig_v=float("inf"),
+                           dir_ratio=float("nan"), ds_gain=0.0, response=resp)
     jacobian = np.asarray(jax.jacfwd(predict)(free_values))
 
     f_prior, v_prior = bayesian_prior(prior_covariance, *bounds, free_indices)
@@ -295,6 +313,7 @@ def score_candidate(mech, candidate, *, free_estimate, prior_covariance,
         dir_ratio=dir_ratio,
         ds_gain=float(np.exp(ds_prior - ds_post)),
         predicted={"f_candidate_logdet": _log_det(f_candidate + 1e-300 * np.eye(len(t) and f_candidate.shape[0]))},
+        response=resp,
     )
 
 

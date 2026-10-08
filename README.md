@@ -27,6 +27,26 @@ wrote each module under `tcat_coox/`). The CO-oxidation campaign that exercises 
 as the first **campaign** repository; the measurements that shaped this code are in that
 repository's history and in the project's `LESSONS.md`.
 
+## Bounds tables
+
+A design runs inside a named table (`--bounds`), hashed into the artifact id so that designs
+under different rig envelopes stay distinguishable. Two exist, and a table is added, never
+edited:
+
+| name | what it is |
+|---|---|
+| `prototype-2026-08-25` | inferred from the envelope of PSU's 2025 runs (186-240 C, CO 1-3.5%, 1-12 s bits); the default, kept so every design made under it re-mints. |
+| `rioux-2026-10-08` | the rig as PSU described it on 2026-10-08 (Dataerai `experimental_data/PSU/RIG.md`): two premixed streams each movable by half, the 1 s valve floor, a furnace of 25-500 C, and two **response constraints** read on each candidate's predicted CO2 trace (plateau above the MS floor of 1e-4, conversion at or under the 10% isothermal rule), plus a **schedule** (20 min per 10 K heating, 30 cooling, sublinear; run; refit). |
+
+Under the rig table the temperature grid is cut from the window where a reference waveform
+satisfies both constraints (`src/tcat_design/rig.py`), candidates are enumerated over the two
+stream flows (compositions and total flow derive from them, and the O2 fraction dips while the
+pulse is open), a refused candidate is reported with its reason and never costs a Jacobian, and
+with `--rig-temperature-K` the ranking is **information per wall-clock hour** (log gain over
+ramp + run + refit) rather than gain alone. `n_candidates` thins the grid by an even stride,
+never by taking its head. Sampling a subset of masses is refused by name: no calibration can
+consume it (tcat-calibrate-ms#8). `criterion=max-discrimination` runs on the prototype grid only.
+
 ## Contract
 
 `tcat-tool-standard/CONTRACT.md` is normative. Versioning: the `version` in `pyproject.toml` and

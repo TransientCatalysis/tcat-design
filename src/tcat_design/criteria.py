@@ -50,6 +50,7 @@ import numpy as np
 
 from tcat_kinetics import integrate as _int
 from tcat_kinetics import thermo, waveform
+from . import rig
 from tcat_kinetics.data import LOG10_SCALE_BOUNDS
 from tcat_kinetics.thermo_model import (  # noqa: F401
     DEFAULT_BOUNDS, JOINT_PARAMETERISATIONS, LN10, LOG10_PR, JointThermoModel, _effective_gas, at_observed,
@@ -110,8 +111,12 @@ def _scatter_diag(values, free, n):
 
 
 def score_candidates(model, result, candidates, *, targets, tau, dt=0.1,
-                     budget_s=None, log=None):
+                     budget_s=None, log=None, table=None):
     """Bayesian-augmented Ds scoring of candidates INCLUDING their temperature.
+
+    `table` is the design-bounds table; with response constraints, each candidate's
+    predicted trace is tested before its Jacobian is computed and a refused one is
+    scored at zero gain with the refusal named (`rig.response`).
 
     `targets` are indices into model.names -- the physically meaningful block
     the design should shrink. Both the prior and the candidate information are
@@ -292,8 +297,8 @@ def score_candidates(model, result, candidates, *, targets, tau, dt=0.1,
         gas = np.array([thermo.gas_gibbs(name, t_K) for name in model.mech.gas])
         # Recompute the parent-frame gas term at the CANDIDATE's temperature.
         gas_term = _effective_gas(model) @ gas
-        y = jnp.asarray(waveform.synthesize(model.mech, cand["parameters"],
-                                            cand["base_conditions"], dt))
+        y_np = rig.forcing(model.mech, cand, dt)
+        y = jnp.asarray(y_np)
 
         def predict(theta):
             k = 10.0 ** model.log10_constants(theta, t_K, gas_term)
@@ -301,6 +306,18 @@ def score_candidates(model, result, candidates, *, targets, tau, dt=0.1,
 
         began = time.monotonic()
         pred = np.asarray(predict(theta_star))
+        resp = rig.response(table, cand, y_np, pred, model.mech.gas) if table else {}
+        if resp and not resp["admissible"]:
+            say(f"  candidate {index + 1}/{len(candidates)} ({t_K - 273.15:.0f} C) "
+                f"refused: {resp['refusal']}")
+            scored.append({"candidate": cand, "ds_gain_per_target": 0.0,
+                           "posterior_sd": _scatter_diag(
+                               np.sqrt(np.clip(np.diag(v_prior), 0, np.inf)),
+                               free, len(cov)),
+                           "information": np.zeros_like(f_prior),
+                           "dir_ratio": float("nan"), "response": resp,
+                           "note": f"refused by the rig table: {resp['refusal']}"})
+            continue
         jac = np.asarray(jax.jacfwd(predict)(theta_star))
         say(f"  candidate {index + 1}/{len(candidates)} "
             f"({t_K - 273.15:.0f} C, {len(y)} steps) "
@@ -333,6 +350,7 @@ def score_candidates(model, result, candidates, *, targets, tau, dt=0.1,
             "information": f_cand,
             "dir_ratio": float(np.max(np.abs(pred - pred[-1]))
                                / np.sqrt(sigma2_eff)),
+            "response": resp,
         })
     scored.sort(key=lambda s: -s["ds_gain_per_target"])
     return (scored,
