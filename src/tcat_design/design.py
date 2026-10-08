@@ -41,6 +41,10 @@ from .criteria import box_information
 #: campaigns rather than from reactor limits nobody has supplied. Each entry
 #: records its derivation. To be superseded by Rioux-lab limits (MFC range, valve
 #: minimum dwell, furnace limits); the sign-off swaps numbers, not code. The
+#: sign-off ARRIVED on 2026-10-08 (Dataerai `experimental_data/PSU/RIG.md`): room T to
+#: 500 C with the practical limits set by the MS floor and the ~10% conversion rule,
+#: 1 s valve floor with no ceiling, two premixed streams each variable ±50%. The
+#: successor table (`rioux-2026-10-08`) is owed; this one stays, hashed by name. The
 #: whole table is hashed into every design artifact, so revised bounds produce
 #: distinguishable designs.
 PROTOTYPE_BOUNDS = {
