@@ -56,7 +56,7 @@ def _design_arguments(p: argparse.ArgumentParser) -> None:
                         "it: two streams, response constraints, schedule)")
     p.add_argument("--seed", type=int, default=1,
                    help="LFSR seed proposed for every candidate")
-    p.add_argument("--rig-temperature-K", type=float, default=None,
+    p.add_argument("--rig-temperature-k", type=float, default=None,
                    help="the rig's CURRENT temperature; with it the ranking is information "
                         "per wall-clock hour (ramp + run + refit), without it by gain alone")
 
@@ -88,8 +88,8 @@ def _design_hashed(args, params: dict) -> dict:
     out.setdefault("seed", args.seed)
     # The rig temperature changes the RANKING (it sets every ramp), so it is hashed;
     # absent it is canonicalised away, and the design ranks by gain alone.
-    if args.rig_temperature_K is not None:
-        out.setdefault("rig_temperature_K", args.rig_temperature_K)
+    if args.rig_temperature_k is not None:
+        out.setdefault("rig_temperature_k", args.rig_temperature_k)
     return out
 
 
@@ -99,7 +99,7 @@ def _design_hashed(args, params: dict) -> dict:
 #: (tcat-calibrate-ms#8).
 KNOWN_PARAMETERS = frozenset({
     "criterion", "protocol", "n_candidates", "dt", "bounds", "seed",
-    "design_budget_s", "rig_temperature_K",
+    "design_budget_s", "rig_temperature_k",
 })
 
 
@@ -119,7 +119,7 @@ def _check_parameters(ctx: RunContext) -> None:
 
 
 def _rig_temperature(ctx: RunContext):
-    value = ctx.parameters.get("rig_temperature_K")
+    value = ctx.parameters.get("rig_temperature_k")
     return None if value is None else float(value)
 
 
@@ -170,10 +170,10 @@ def _reference_candidate(table, temperature_K, feed_o2, seed):
     return cands[0]
 
 
-def _rank_rows(rows, table, rig_temperature_K):
+def _rank_rows(rows, table, rig_temperature_k):
     """Attach the schedule and the information rate to ranking rows, in place."""
     for row in rows:
-        sched = rig.schedule(table, row["_candidate"], rig_temperature_K)
+        sched = rig.schedule(table, row["_candidate"], rig_temperature_k)
         row["schedule_min"] = {k: v for k, v in sched.items()}
         row["information_rate_per_h"] = rig.information_rate(row["_gain"], sched["total_min"])
     return rows
@@ -393,7 +393,7 @@ def _design(ctx: RunContext) -> None:
         "bounds_name": table_name,
         "bounds": table,
         "temperature_window": window,
-        "rig_temperature_K": rig_T,
+        "rig_temperature_k": rig_T,
         "ranked_by": ranked_by,
         "n_candidates": len(scores),
         "n_candidates_in_grid": len(full_grid),
@@ -761,7 +761,7 @@ def _design_thermo(ctx: RunContext, mech, report, criterion) -> None:
         "bounds_name": table_name,
         "bounds": table,
         "temperature_window": window,
-        "rig_temperature_K": rig_T,
+        "rig_temperature_k": rig_T,
         "ranked_by": ranked_by,
         "n_candidates": len(scored),
         "n_candidates_in_grid": len(full_grid),
