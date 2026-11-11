@@ -115,9 +115,10 @@ GENERIC_EXAMPLE = {
     "response_constraints": {
         "product": "CO2",
         "plateau_fraction": 0.8,
-        "plateau_min_mol_frac": 2.0e-4,
+        "plateau_min_mol_frac": 2.0e-5,
         "conversion_max": 0.15,
-        "derivation": "invented: a detector floor of 2e-4 in the product, and a "
+        "derivation": "invented: a detector floor of 2e-5 in the product, low enough "
+                      "that a catalyst converting well under one percent still clears it, and a "
                       "conversion ceiling of 15% so the bed can be treated as "
                       "isothermal. Both are tested on the PREDICTED product trace "
                       "where the pulsed feed is within plateau_fraction of its high.",

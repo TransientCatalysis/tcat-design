@@ -181,6 +181,47 @@ def test_a_table_without_constraints_admits_everything(mech, box):
     assert r == {"admissible": True, "refusal": None, "checked": False}
 
 
+def _scores_on_the_generic_grid(mech, table, log10_scale):
+    """Score a thinned generic grid against a small invented posterior.
+
+    The posterior is built here: invented log10 constants for the example mechanism, an
+    invented output scale, and a diagonal covariance over four of them. No store, no fit.
+    """
+    estimate = np.array([6.5, 1.8, 4.6, 1.4, 4.4, 5.3, 3.6, 1.8, log10_scale])
+    free = [0, 1, 2, 6]
+    covariance = np.diag([0.05, 0.03, 0.04, 0.5]) ** 2
+    grid = rig.thin(rig.candidate_grid_streams(table, [450.0], seed=1), 6)
+    return [design.score_candidate(
+        mech, candidate, free_estimate=estimate, prior_covariance=covariance,
+        free_indices=free, target_positions=[3], sigma2=1e-10, dt=0.05,
+        bounds=design.parameter_bounds(mech), table=table) for candidate in grid]
+
+
+def test_the_generic_table_ranks_a_design_for_a_posterior_at_low_conversion(mech, table):
+    """The built-in table exists so the tool can be tried, so it must admit something
+    on the kind of fit a first user has: a catalyst converting well under one percent,
+    whose predicted product sits near 1e-4. An invented floor above that level refused
+    every candidate, and the example table produced a refusal instead of a design."""
+    scores = _scores_on_the_generic_grid(mech, table, log10_scale=-4.3)
+    products = [s.response["plateau_product_mol_frac"] for s in scores]
+    assert max(products) < 2e-4 and max(s.response["plateau_conversion"] for s in scores) < 0.01, (
+        "the posterior is meant to sit at low conversion, with a product below 2e-4")
+    admitted = [s for s in scores if s.response["admissible"]]
+    assert admitted, "generic-example refused every candidate: " + "; ".join(
+        sorted({s.response["refusal"] for s in scores}))
+    best = min(admitted, key=lambda s: s.ds_log_det_v_targets)
+    assert np.isfinite(best.ds_log_det_v_targets) and best.ds_gain > 1.0, "an admitted candidate is ranked"
+
+
+def test_the_generic_floor_still_refuses_a_product_the_detector_could_not_see(mech, table):
+    """Lowering the invented floor must not switch the constraint off: the same
+    posterior with two decades less product is refused, with the reason."""
+    scores = _scores_on_the_generic_grid(mech, table, log10_scale=-6.3)
+    assert all(not s.response["admissible"] for s in scores)
+    assert all("below the MS floor" in s.response["refusal"] for s in scores)
+    assert all(s.ds_gain == 0.0 for s in scores), "a refused candidate carries no gain"
+
+
 # ------------------------------------------------------------------ temperature window
 
 
