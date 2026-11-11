@@ -42,8 +42,8 @@ def _candidate(high=0.03):
             "waveform": {"form": "lfsr", "register_length": 4, "taps": [4, 3],
                          "seed": 1, "bit_period_s": 2.0, "n_bits": 15},
         },
-        "base_conditions": {"temperature_K": 473.15, "pressure_kPa": 107.4,
-                            "feed_mol_frac": {"O2": 0.195}},
+        "base_conditions": {"temperature_K": 473.15, "pressure_kPa": 100.0,
+                            "feed_mol_frac": {"O2": 0.2}},
     }
 
 

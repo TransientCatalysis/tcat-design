@@ -25,25 +25,80 @@ the commits that wrote each module under `tcat_coox/`), from the CO-oxidation ca
 repository it was developed in. That campaign is private; the measurements that shaped this
 code stay with it.
 
-## Bounds tables
+## The rig table
 
-A design runs inside a named table (`--bounds`), hashed into the artifact id so that designs
-under different rig envelopes stay distinguishable. Two exist, and a table is added, never
-edited:
+A design is enumerated inside a **rig table**: what the instrument can do, as a JSON object
+the campaign supplies.
 
-| name | what it is |
+```bash
+tcat-design --in FIT --bounds pipeline/rig/my-rig.json      # the campaign's table
+tcat-design --in FIT --bounds generic-example               # built in; every number invented
+```
+
+The table belongs to the campaign, not to this tool, so no laboratory's numbers are built in.
+`generic-example` is the one built-in table: round, invented values for trying the tool, never
+for designing a real experiment. There is no default: `--dry-run` plans without a table, and a
+run without one is refused.
+
+**What is hashed is the table's content, never its path.** The file is read, validated and
+normalised (numbers as floats, keys sorted), and that object enters the artifact id and the
+provenance record. One table at two paths mints one id; any changed entry, a `derivation`
+sentence included, mints another, because the whole table is written into the design report.
+`--param bounds=<the JSON object>` is accepted for the same reason: a run replayed from its
+provenance, or sent to another machine, needs no file.
+
+A table takes one of two shapes. Every table has:
+
+| field | meaning |
 |---|---|
-| `prototype-2026-08-25` | inferred from the envelope of the first measured PRBS campaigns; the default, kept so every design made under it re-mints. |
-| `rioux-2026-10-08` | the PRBS rig as the lab that runs it described it: two premixed streams each movable by half, the 1 s valve floor, a furnace of 25-500 C, and two **response constraints** read on each candidate's predicted CO2 trace (plateau above the MS floor of 1e-4, conversion at or under the 10% isothermal rule), plus a **schedule** (20 min per 10 K heating, 30 cooling, sublinear; run; refit). |
+| `name` | recorded in the report as `bounds_name` |
+| `_provenance` | where the numbers come from; written into the designed protocol's notes |
+| `bit_period_s` `{low, high}` | seconds; the grid holds the periods 1, 2, 4, 8, 12 s that fall inside |
+| `register_length` `{low, high}` | LFSR register lengths, 3 to 10 |
+| `duration_s_max` `{value}` | a (period, register) pair longer than this is pruned |
+| `temperature_K` `{low, high}` | the furnace range |
+| `base_conditions` `{pressure_kPa}` | stamped on every candidate |
 
-Under the rig table the temperature grid is cut from the window where a reference waveform
-satisfies both constraints (`src/tcat_design/rig.py`), candidates are enumerated over the two
-stream flows (compositions and total flow derive from them, and the O2 fraction dips while the
-pulse is open), a refused candidate is reported with its reason and never costs a Jacobian, and
-with `--rig-temperature-k` the ranking is **information per wall-clock hour** (log gain over
-ramp + run + refit) rather than gain alone. `n_candidates` thins the grid by an even stride,
-never by taking its head. Sampling a subset of masses is refused by name: no calibration can
-consume it (tcat-calibrate-ms#8). `criterion=max-discrimination` runs on the prototype grid only.
+A **box** table bounds a pulsed mole fraction at a fixed total flow:
+
+| field | meaning |
+|---|---|
+| `base_conditions` adds `total_flow_sccm`, `feed_mol_frac` | the fixed flow, and the steady co-feed as `{gas: fraction}` |
+| `high_mol_frac` `{low, high, grid?}` | the pulse's high level: the `grid` values, or three evenly spaced levels |
+| `low_mol_frac` `{low, high}` | the pulse returns to `low` |
+
+Its temperature grid is four points across `temperature_K`.
+
+A **streams** table describes two premixed streams, one continuous and one pulsed:
+
+| field | meaning |
+|---|---|
+| `streams.continuous`, `streams.pulsed` | each `{composition, nominal_sccm, low_sccm, high_sccm, name?}`; a composition sums to 1 |
+| `streams.grid_sccm` `{continuous, pulsed}` | the flows enumerated, each inside its stream's range |
+| `response_constraints` (optional) | `{product, plateau_fraction, plateau_min_mol_frac, conversion_max}`, read on each candidate's predicted product trace |
+| `temperature_grid_points` `{value}` | required with `response_constraints`: how many temperatures span the admissible window |
+
+Either shape may carry a `schedule` `{heat_min_per_10K, cool_min_per_10K, ramp_exponent,
+run_overhead_min, refit_min}` and a `noise_model` (any object; reported, not read by the
+scorer). Any block may carry a `derivation` string saying where its numbers come from. A field
+not listed here is refused by name, as is a missing or out-of-range one: the whole table is
+hashed, and an entry that is hashed and never read is a limit the design would claim without
+applying. `rig.validate_table` is the normative statement.
+
+Under a streams table, candidates are enumerated over the two stream flows (compositions and
+total flow derive from them, and the continuous stream's gases dip while the pulse is open).
+With response constraints, the temperature grid is cut from the window where a reference
+waveform satisfies both (`src/tcat_design/rig.py`), and a refused candidate is reported with
+its reason and never costs a Jacobian. With a schedule and `--rig-temperature-k`, the ranking is
+**information per wall-clock hour** (log gain over ramp + run + refit) rather than gain alone.
+`n_candidates` thins the grid by an even stride, never by taking its head. Sampling a subset of
+masses is refused by name: no calibration can consume it (tcat-calibrate-ms#8).
+`criterion=max-discrimination` runs on a box table only, and contrasts the table's oxygen
+co-feed with zero oxygen.
+
+Tables that earlier versions of this tool selected by name (`prototype-2026-08-25`,
+`rioux-2026-10-08`) are no longer built in. They describe one laboratory's instrument and
+travel with the campaigns that use it; passing either name is refused with how to pass a file.
 
 ## Contract
 

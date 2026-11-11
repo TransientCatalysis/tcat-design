@@ -36,63 +36,6 @@ from tcat_kinetics.data import LOG10_SCALE_BOUNDS, constant_bounds
 from .criteria import box_information
 from . import rig
 
-# ---------------------------------------------------------------- bounds
-
-#: PROTOTYPE design bounds, derived from the observed envelope of the real
-#: campaigns rather than from reactor limits nobody has supplied. Each entry
-#: records its derivation. Superseded by the instrument lab's own limits (MFC
-#: range, valve minimum dwell, furnace limits), which arrived on 2026-10-08: the
-#: practical limits are set by the MS floor and a conversion rule, the valve has a
-#: floor and no ceiling, and the rig's knobs are two premixed streams. Those are the
-#: successor table (`rioux-2026-10-08`, rig.py); this one stays, hashed by name. The
-#: whole table is hashed into every design artifact, so revised bounds produce
-#: distinguishable designs.
-PROTOTYPE_BOUNDS = {
-    "_provenance": (
-        "PROTOTYPE, derived 2026-08-25 from the observed envelope of the "
-        "B27-B30 campaigns in tcat-data-psu-coox. Pending Rioux-lab sign-off."
-    ),
-    "bit_period_s": {
-        "low": 1.0, "high": 12.0,
-        "derivation": "lower: 1 s is ~3x the nominal 283.82 ms MS scan cycle "
-                      "plus the ~0.07 s residence time, so every level is "
-                      "resolved by at least two full scans (the B29 valve "
-                      "itself held dwells down to 0.3 s -- this floor is what "
-                      "the MS resolves, not what the valve can do); upper: the "
-                      "'6sMAX' labels bound what the valve hardware "
-                      "demonstrably did, doubled.",
-    },
-    "register_length": {
-        "low": 4, "high": 7,
-        "derivation": "upper: 2^7-1 bits is the longest register that fits the "
-                      "run-duration cap at short bit periods; duration_s_max "
-                      "prunes any (period, register) pair over 400 s.",
-    },
-    "high_mol_frac": {
-        "low": 0.010, "high": 0.035,
-        "derivation": "the measured CO envelope across all campaigns peaks at "
-                      "0.0368; capped just inside what the MFCs demonstrably "
-                      "delivered.",
-    },
-    "low_mol_frac": {
-        "low": 0.0, "high": 0.005,
-        "derivation": "measured CO baselines sit at or below 0.005.",
-    },
-    "temperature_K": {
-        "low": 459.15, "high": 513.15,
-        "derivation": "lower: 186 C, this campaign's (B29's) own lowest "
-                      "temperature; upper: 240 C, the rig's demonstrated "
-                      "maximum (batch B27 ran 230 and 240 C). Nothing on this "
-                      "rig has run outside 181-240 C.",
-    },
-    "duration_s_max": {
-        "value": 400.0,
-        "derivation": "longest observed run is ~365 s; candidates whose "
-                      "bit_period * n_bits exceed this are pruned.",
-    },
-}
-
-
 # ---------------------------------------------------------------- pinning
 
 
@@ -231,7 +174,7 @@ def score_candidate(mech, candidate, *, free_estimate, prior_covariance,
                     free_indices, target_positions, sigma2, dt, bounds, table=None):
     """Score one candidate protocol against the current posterior.
 
-    `table` is the design-bounds table (`rig.bounds_table`); when it carries response
+    `table` is the rig table (`rig.load_table`); when it carries response
     constraints the prediction is tested against them FIRST and a refused candidate
     returns without a Jacobian, which is both the cheap order and the honest one: a
     candidate the rig cannot measure has no information to rank.
@@ -319,9 +262,15 @@ def score_candidate(mech, candidate, *, free_estimate, prior_covariance,
 # ---------------------------------------------------------------- the grid
 
 
-def candidate_grid(*, anchor_temperature_K, feed_o2, seed=1,
-                   bounds=PROTOTYPE_BOUNDS):
-    """Enumerate candidate PRBS protocols inside the prototype bounds.
+def candidate_grid(*, bounds, seed=1, feed_mol_frac=None):
+    """Enumerate candidate PRBS protocols inside a BOX rig table.
+
+    `bounds` is a validated table without `streams` (`rig.load_table`); every value
+    here is read from it: four temperatures across its temperature box, the bit
+    periods and register lengths inside its ranges, the pulse's high levels (its
+    `high_mol_frac.grid`, or three evenly spaced levels), and the pressure, total
+    flow and steady co-feed of its `base_conditions`. `feed_mol_frac` replaces the
+    co-feed for a contrast the caller asks for (a zero-oxygen dose).
 
     A grid, not an optimiser -- Yonge's choice too, for the same reasons: easy
     to parallelize, and it IS the baseline a cleverer search has to beat.
@@ -329,14 +278,20 @@ def candidate_grid(*, anchor_temperature_K, feed_o2, seed=1,
     truncated.
 
     The grid does not depend on the integrator step: a candidate is a PROTOCOL,
-    and how finely it is later simulated is the scorer's business. This took a
-    `dt` until 2026-09-03 that no caller passed and no line read.
+    and how finely it is later simulated is the scorer's business.
     """
+    if "streams" in bounds:
+        raise ValueError("candidate_grid enumerates a box table; a table with `streams` "
+                         "is enumerated by rig.candidate_grid_streams")
+    base = bounds["base_conditions"]
+    feed = dict(base["feed_mol_frac"] if feed_mol_frac is None else feed_mol_frac)
     temps = np.linspace(bounds["temperature_K"]["low"],
                         bounds["temperature_K"]["high"], 4)
-    periods = [1.0, 2.0, 4.0, 8.0, 12.0]
-    registers = [4, 5, 6, 7]
-    highs = [0.015, 0.025, 0.035]
+    periods = rig._periods(bounds)
+    registers = range(bounds["register_length"]["low"], bounds["register_length"]["high"] + 1)
+    box = bounds["high_mol_frac"]
+    highs = box.get("grid") or [float(h) for h in np.linspace(box["low"], box["high"], 3)]
+    low = float(bounds["low_mol_frac"]["low"])
 
     out = []
     for temperature in temps:
@@ -350,7 +305,7 @@ def candidate_grid(*, anchor_temperature_K, feed_o2, seed=1,
                         "protocol": "prbs",
                         "parameters": {
                             "species": "CO",
-                            "low_mol_frac": 0.0,
+                            "low_mol_frac": low,
                             "high_mol_frac": high,
                             "waveform": {
                                 "form": "lfsr",
@@ -363,10 +318,10 @@ def candidate_grid(*, anchor_temperature_K, feed_o2, seed=1,
                         },
                         "base_conditions": {
                             "temperature_K": float(temperature),
-                            "pressure_kPa": 107.4,
-                            "total_flow_sccm": 100.0,
-                            "carrier": "He",
-                            "feed_mol_frac": {"O2": feed_o2},
+                            "pressure_kPa": base["pressure_kPa"],
+                            "total_flow_sccm": base["total_flow_sccm"],
+                            "carrier": rig.CARRIER,
+                            "feed_mol_frac": dict(feed),
                         },
                     })
     return out

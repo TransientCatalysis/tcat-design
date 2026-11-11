@@ -1,24 +1,20 @@
-"""`tcat-design`: the CLI, split out of tcat_coox/tools.py on 2026-09-08 by call graph --
-every name here is reachable from this tool's registration and no other tool's.
+"""`tcat-design`: the CLI of the declared tool `tcat-design`.
 
-The original tools.py docstring, for the record:
+    tcat-design --in FIT --bounds <rig-table.json> [--param KEY=VALUE ...]   -> protocol
 
----
+Checked black-box against the hub's declaration:
 
-The three conforming commands this spoke provides.
-
-    tcat-ingest-coox     --manifest <dataset.json>      -> canonical artifact
-    tcat-calibrate-coox  --in RAW --in CAL              -> derived artifact
-    tcat-fit-coox        --in CONC [--in CONC ...]      -> uncertainty ensemble
-
-Each is checked black-box against the hub's declaration:
-
-    tcat-conform tcat-fit-coox --as tcat-fit
+    tcat-conform tcat-design --as tcat-design
 
 The contract obligations -- exactly one artifact id on stdout, deterministic
 ids, `--dry-run` that writes nothing, atomic commit, a provenance record -- are
 carried by the SDK's `Tool`. What is left here is the three things only this
-spoke knows: its flags, which of them enter the hash, and what to write.
+tool knows: its flags, which of them enter the hash, and what to write.
+
+The rig table (`--bounds`) is the one thing read from a path. It is a parameter,
+not an input artifact: what enters the hash and the provenance record is the
+table's content (`rig.load_table`), so the id means the same on every machine,
+and a recorded run can be replayed from its provenance with no file at all.
 """
 
 from __future__ import annotations
@@ -50,10 +46,12 @@ def _design_arguments(p: argparse.ArgumentParser) -> None:
                    help="grid size cap; the enumerated grid is truncated to this")
     p.add_argument("--dt", type=float, default=0.05,
                    help="integration timestep for candidate simulation")
-    p.add_argument("--bounds", default="prototype-2026-08-25",
-                   help="which design-bounds table to use: prototype-2026-08-25 (inferred "
-                        "from the 2025 runs) or rioux-2026-10-08 (the rig as PSU described "
-                        "it: two streams, response constraints, schedule)")
+    p.add_argument("--bounds", default=None, metavar="TABLE",
+                   help="the rig table the candidates are enumerated inside: a path to a "
+                        "JSON file the campaign supplies (structure in the README), or the "
+                        "built-in `generic-example`, whose numbers are invented. Required "
+                        "to run; there is no default rig. The table's CONTENT is hashed, "
+                        "never its path")
     p.add_argument("--seed", type=int, default=1,
                    help="LFSR seed proposed for every candidate")
     p.add_argument("--rig-temperature-k", type=float, default=None,
@@ -64,11 +62,14 @@ def _design_arguments(p: argparse.ArgumentParser) -> None:
 def _design_hashed(args, params: dict) -> dict:
     """Everything that changes which experiment is proposed.
 
-    `--bounds` is hashed by NAME because the bounds table is prototype data
-    derived from the measured envelope, not reactor limits anyone has signed
-    off: when the instrument lab supplies real limits the table changes, and every design
-    computed under the old one must remain distinguishable rather than being
-    silently superseded.
+    `bounds` is hashed by CONTENT: what was passed (a file path, a built-in
+    name, or the table itself) is resolved here to the validated table, and the
+    table is what enters the hash. So one table read from two paths is one
+    computation, any changed entry is another, and a path -- meaningful on one
+    machine only -- never reaches an id. The whole table is hashed, prose
+    included, because the whole table is written into the report and an id
+    promises its bytes. Absent it stays absent: `--dry-run` can plan, and the
+    run refuses, because no rig is a defensible default for somebody else's.
 
     `design_budget_s` is the one deliberate EXCLUSION, joining `--resume-from`
     as a parameter that cannot change what a committed artifact says. It is a
@@ -84,7 +85,14 @@ def _design_hashed(args, params: dict) -> dict:
     out.setdefault("protocol", args.protocol)
     out.setdefault("n_candidates", args.n_candidates)
     out.setdefault("dt", args.dt)
-    out.setdefault("bounds", args.bounds)
+    value = out.get("bounds", args.bounds)
+    if value is None:
+        out.pop("bounds", None)
+    else:
+        try:
+            out["bounds"] = rig.load_table(value)
+        except rig.TableError as exc:
+            raise ToolError(str(exc)) from None
     out.setdefault("seed", args.seed)
     # The rig temperature changes the RANKING (it sets every ramp), so it is hashed;
     # absent it is canonicalised away, and the design ranks by gain alone.
@@ -123,21 +131,34 @@ def _rig_temperature(ctx: RunContext):
     return None if value is None else float(value)
 
 
+#: What a run without a rig table is told. There is deliberately no default table:
+#: a design under limits nobody chose would look like one under limits somebody did.
+NO_TABLE = (
+    "no rig table: pass `--bounds path/to/rig-table.json`, the JSON table of the rig the "
+    "experiment will run on (structure: README, 'The rig table'), or `--bounds "
+    "generic-example` to try the tool on invented numbers. There is no default rig.")
+
+
 def _table(ctx: RunContext):
-    name = str(ctx.parameters.get("bounds", "prototype-2026-08-25"))
+    """(name, table) for this run. The table arrives validated from `_design_hashed`;
+    it is validated again here, which costs nothing and means a hand-built context
+    cannot bring an unchecked one."""
+    value = ctx.parameters.get("bounds")
+    if value is None:
+        raise ToolError(NO_TABLE)
     try:
-        return name, rig.bounds_table(name)
-    except ValueError as exc:
+        table = rig.load_table(value)
+    except rig.TableError as exc:
         raise ToolError(str(exc)) from None
+    return table["name"], table
 
 
-def _grid_for(name, table, *, temperatures_K, feed_o2, seed):
-    """The candidate grid under a table: streams where the table has them, else the
-    prototype enumeration over the table's own temperature box."""
+def _grid_for(table, *, temperatures_K, seed):
+    """The candidate grid under a table: over the two stream flows where the table has
+    streams, else the box enumeration over the table's own temperature box."""
     if "streams" in table:
         return rig.candidate_grid_streams(table, temperatures_K, seed=seed)
-    return design_mod.candidate_grid(anchor_temperature_K=max(temperatures_K),
-                                     feed_o2=feed_o2, seed=seed, bounds=table)
+    return design_mod.candidate_grid(bounds=table, seed=seed)
 
 
 def _window(ctx, table, metrics_at, *, log, gas_names):
@@ -156,15 +177,20 @@ def _window(ctx, table, metrics_at, *, log, gas_names):
     return window
 
 
-def _reference_candidate(table, temperature_K, feed_o2, seed):
-    """One waveform at nominal flows, used only to cut the temperature window."""
+def _reference_candidate(table, temperature_K, seed):
+    """One waveform at nominal flows, used only to cut the temperature window.
+
+    Its period, register and length are fixed here rather than taken from the table,
+    so the window does not move with a table's waveform ranges; the duration cap is
+    lifted for it, since it is never proposed."""
     streams = table["streams"]
     cands = rig.candidate_grid_streams(
         {**table, "streams": {**streams, "grid_sccm": {
             "continuous": [streams["continuous"]["nominal_sccm"]],
             "pulsed": [streams["pulsed"]["nominal_sccm"]]}},
          "bit_period_s": {"low": 2.0, "high": 2.0},
-         "register_length": {"low": 5, "high": 5}},
+         "register_length": {"low": 5, "high": 5},
+         "duration_s_max": {"value": float("inf")}},
         [temperature_K], seed=seed)
     assert len(cands) == 1
     return cands[0]
@@ -204,6 +230,7 @@ def _design(ctx: RunContext) -> None:
     being computed against a mechanism the fit never used.
     """
     _check_parameters(ctx)
+    _table(ctx)   # refuse a run with no rig table before reading anything
     criterion = ctx.parameters.get("criterion", "ds-optimal")
     if criterion == "max-discrimination":
         _design_discriminate(ctx)
@@ -231,8 +258,7 @@ def _design(ctx: RunContext) -> None:
             "this fit was made under an axially-dispersed reactor "
             f"({report['reactor'].get('kind')}), and the design candidate "
             "simulator is differential. Designing against an axial posterior "
-            "needs an axial score_candidate, which is not implemented -- see "
-            "AFFILIATED-TOOLS.md and the September agenda."
+            "needs an axial score_candidate, which is not implemented."
         )
 
 
@@ -276,7 +302,6 @@ def _design(ctx: RunContext) -> None:
     ctx.log("Ds targets: " + ", ".join(names[free_indices[t]] for t in targets))
 
     sigma2 = _residual_variance(report)
-    feed_o2 = _feed_o2(report)
     bounds = design_mod.parameter_bounds(mech)
     seed = int(ctx.parameters.get("seed", 1))
     dt = float(ctx.parameters.get("dt", 0.05))
@@ -303,7 +328,7 @@ def _design(ctx: RunContext) -> None:
                           "joint (thermodynamic) posterior", "temperatures_K": temps}
     else:
         temps = list(np.linspace(table["temperature_K"]["low"], table["temperature_K"]["high"], 4))
-    full_grid = _grid_for(table_name, table, temperatures_K=temps, feed_o2=feed_o2, seed=seed)
+    full_grid = _grid_for(table, temperatures_K=temps, seed=seed)
     grid = rig.thin(full_grid, int(ctx.parameters.get("n_candidates", 240)))
     ctx.log(f"scoring {len(grid)} of {len(full_grid)} candidates under {table_name} "
             f"(sigma^2 = {sigma2:.3e})")
@@ -335,7 +360,7 @@ def _design(ctx: RunContext) -> None:
 
     winner = dict(best.candidate)
     winner["notes"] = (
-        f"DESIGNED by tcat-design-coox under {criterion}, against the posterior "
+        f"DESIGNED by tcat-design under {criterion}, against the posterior "
         f"in {ctx.inputs[0]}. Ds gain {best.ds_gain:.3f}x on targets "
         + ", ".join(names[free_indices[t]] for t in targets)
         + f"; dynamic information ratio {best.dir_ratio:.1f}. "
@@ -411,8 +436,8 @@ def _design(ctx: RunContext) -> None:
             "evaluated where the fit landed, so a design is only as good as that "
             "estimate. The loop is self-correcting in the usual way -- design, "
             "measure, refit, redesign -- but a single round proves nothing on its "
-            "own. Validate with predicted-vs-actual information gain (the closed "
-            "loop in pipeline/run_doe_loop.py) before trusting a ranking."
+            "own. Validate with predicted-vs-actual information gain (a closed "
+            "design-measure-refit loop) before trusting a ranking."
         ),
     }, indent=2) + "\n", encoding="utf-8")
 
@@ -463,10 +488,6 @@ def _residual_variance(report):
     total_n = sum(r["n_points"] for r in report["runs"])
     dof = max(total_n - report["n_free_constants"] - 1, 1)
     return float(total_rss / dof)
-
-
-def _feed_o2(report):
-    return 0.195
 
 
 def _streams_of(candidate):
@@ -545,7 +566,7 @@ def _design_discriminate(ctx: RunContext) -> None:
             f"(the competing hypotheses); got {len(ctx.inputs)} inputs. "
             "Pass the two fits as --in <fit A> --in <fit B>."
         )
-    competitors, feed_o2, anchor_T = [], None, None
+    competitors = []
     for index in range(2):
         directory = ctx.input_path(index)
         report = json.loads((directory / "report.json").read_text(encoding="utf-8"))
@@ -563,8 +584,6 @@ def _design_discriminate(ctx: RunContext) -> None:
                       / max(report["n_points"] - len(report["theta"]), 1))
         competitors.append((model, result, sigma2_eff,
                             float(report["tau_samples"])))
-        feed_o2 = float(report["feed_o2_mol_frac"])
-        anchor_T = max(report["run_temperatures_K"])
         ctx.log(f"competitor {index}: {mech.spec_id}, "
                 f"start {report.get('start_label', '?')}, "
                 f"rss {report['rss']:.3e}")
@@ -575,18 +594,26 @@ def _design_discriminate(ctx: RunContext) -> None:
     table_name, table = _table(ctx)
     if "streams" in table:
         raise ToolError(
-            f"criterion=max-discrimination runs on the prototype grid only; under "
-            f"{table_name} the zero-O2 contrast is not a flow the rig's fixed cylinders "
-            "can deliver in a session, and a discrimination grid over the two streams is "
-            "not written. Pass --bounds prototype-2026-08-25.")
-    # The measured feed AND zero oxygen. The zero-O2 half is the point: it is
+            f"criterion=max-discrimination runs on a box table only; under "
+            f"{table_name}, which has `streams`, the zero-O2 contrast is not a flow fixed "
+            "premixed cylinders can deliver in a session, and a discrimination grid over "
+            "the two streams is not written. Pass a rig table without `streams` (one that "
+            "bounds `high_mol_frac` at a fixed total flow).")
+    feed = table["base_conditions"]["feed_mol_frac"]
+    if not feed.get("O2"):
+        raise ToolError(
+            f"criterion=max-discrimination contrasts the table's oxygen co-feed with zero "
+            f"oxygen, and {table_name} states none: `base_conditions.feed_mol_frac.O2` is "
+            "absent or zero.")
+    # The table's co-feed AND zero oxygen. The zero-O2 half is the point: it is
     # the candidate family every CO2-information criterion scores at zero.
     grid = []
-    for o2 in (feed_o2, 0.0):
+    for contrast in (feed, {**feed, "O2": 0.0}):
         grid.extend(rig.thin(design_mod.candidate_grid(
-            anchor_temperature_K=anchor_T, feed_o2=o2, seed=seed, bounds=table), n_cap))
-    ctx.log(f"scoring {len(grid)} candidates ({n_cap} at feed O2, "
-            f"{len(grid) - n_cap} at zero O2) on CO2 + CO outlets")
+            bounds=table, seed=seed, feed_mol_frac=contrast), n_cap))
+    n_fed = sum(1 for c in grid if c["base_conditions"]["feed_mol_frac"].get("O2"))
+    ctx.log(f"scoring {len(grid)} candidates ({n_fed} at feed O2, "
+            f"{len(grid) - n_fed} at zero O2) on CO2 + CO outlets")
 
     scored = predicted_divergence(competitors, grid, dt=dt)
     best = scored[0]
@@ -598,7 +625,7 @@ def _design_discriminate(ctx: RunContext) -> None:
 
     winner = dict(best["candidate"])
     winner["notes"] = (
-        "DESIGNED by tcat-design-coox (max-discrimination) between "
+        "DESIGNED by tcat-design (max-discrimination) between "
         f"{ctx.inputs[0]} and {ctx.inputs[1]}. Predicted separation "
         f"z2={best['z2_total']:.0f} ("
         + ", ".join(f"{k}: {v:.0f}" for k, v in best["z2_by_channel"].items())
@@ -678,13 +705,12 @@ def _design_thermo(ctx: RunContext, mech, report, criterion) -> None:
     tau = float(report["tau_samples"])
     seed = int(ctx.parameters.get("seed", 1))
     dt = float(ctx.parameters.get("dt", 0.05))
-    feed_o2 = float(report["feed_o2_mol_frac"])
     table_name, table = _table(ctx)
     rig_T = _rig_temperature(ctx)
 
     if "response_constraints" in table:
         def metrics_at(T):
-            ref = _reference_candidate(table, T, feed_o2, seed)
+            ref = _reference_candidate(table, T, seed)
             resp = _thermo_response(model, result, table, ref, dt)
             return resp.get("plateau_product_mol_frac", float("nan")), resp.get("plateau_conversion", float("nan"))
         window = _window(ctx, table, metrics_at, log=ctx.log, gas_names=model.mech.gas)
@@ -692,7 +718,7 @@ def _design_thermo(ctx: RunContext, mech, report, criterion) -> None:
     else:
         window = None
         temps = list(np.linspace(table["temperature_K"]["low"], table["temperature_K"]["high"], 4))
-    full_grid = _grid_for(table_name, table, temperatures_K=temps, feed_o2=feed_o2, seed=seed)
+    full_grid = _grid_for(table, temperatures_K=temps, seed=seed)
     grid = rig.thin(full_grid, int(ctx.parameters.get("n_candidates", 240)))
     targets = [i for i, n in enumerate(model.names)
                if n.startswith(("dH_", "dS_"))]
@@ -847,9 +873,9 @@ DESIGN = Tool(
     hashed_parameters=_design_hashed,
     artifact_name=_design_name,
     default_durability="durable",
-    notes="Bayesian-augmented information, exact jacfwd sensitivities; design-bounds "
-          "tables by name (prototype-2026-08-25, rioux-2026-10-08), response constraints "
-          "and a wall-clock schedule under the rig table.",
+    notes="Bayesian-augmented information, exact jacfwd sensitivities; candidates "
+          "enumerated inside a rig table the campaign supplies, hashed by content; "
+          "response constraints and a wall-clock schedule where the table carries them.",
 )
 
 
