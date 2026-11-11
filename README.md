@@ -96,9 +96,9 @@ masses is refused by name: no calibration can consume it (tcat-calibrate-ms#8).
 `criterion=max-discrimination` runs on a box table only, and contrasts the table's oxygen
 co-feed with zero oxygen.
 
-Tables that earlier versions of this tool selected by name (`prototype-2026-08-25`,
-`rioux-2026-10-08`) are no longer built in. They describe one laboratory's instrument and
-travel with the campaigns that use it; passing either name is refused with how to pass a file.
+Through version 0.2.0 of this tool `bounds` was a name selecting a table built in. A table
+that describes one laboratory's instrument now travels with the campaigns that use it, and a
+former name is refused with how to pass a file (0.3.0; contract 0.10.0 in the hub's changelog).
 
 ## Contract
 
