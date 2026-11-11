@@ -66,7 +66,7 @@ def _design_hashed(args, params: dict) -> dict:
 
     `--bounds` is hashed by NAME because the bounds table is prototype data
     derived from the measured envelope, not reactor limits anyone has signed
-    off: when Rioux supplies real limits the table changes, and every design
+    off: when the instrument lab supplies real limits the table changes, and every design
     computed under the old one must remain distinguishable rather than being
     silently superseded.
 
@@ -94,7 +94,7 @@ def _design_hashed(args, params: dict) -> dict:
 
 
 #: Every parameter this tool reads. An unknown one is refused rather than hashed and
-#: ignored (fragile 47: a hashed parameter must be READ), and the refusal names the
+#: ignored (a hashed parameter must be READ), and the refusal names the
 #: one case someone will try: a reduced mass set, which no calibration can consume
 #: (tcat-calibrate-ms#8).
 KNOWN_PARAMETERS = frozenset({
@@ -381,7 +381,7 @@ def _design(ctx: RunContext) -> None:
         "ds_targets": [names[free_indices[t]] for t in targets],
         "residual_variance": sigma2,
         # What the Ds gains are ratios against. Recorded so a consumer that
-        # re-derives a gain (pipeline/run_doe_loop.py) can use the same prior
+        # re-derives a gain (a campaign's closed DoE loop) can use the same prior
         # instead of a second opinion -- see design.bayesian_prior.
         "prior": {
             "form": "fit-covariance-plus-box",

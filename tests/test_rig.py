@@ -233,7 +233,7 @@ def test_the_information_rate_is_log_gain_per_hour():
 
 
 def test_the_bounds_name_changes_the_grid(mech):
-    """`--bounds` is hashed, so it must be READ: two names, two grids (fragile 47)."""
+    """`--bounds` is hashed, so it must be READ: two names, two grids."""
     proto = design.candidate_grid(anchor_temperature_K=473.15, feed_o2=0.195,
                                   bounds=rig.bounds_table("prototype-2026-08-25"))
     rioux = rig.candidate_grid_streams(rig.bounds_table("rioux-2026-10-08"), [473.15])

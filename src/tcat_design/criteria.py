@@ -7,12 +7,13 @@ Split out of tcat_coox/campaign.py on 2026-09-08; that module's docstring is kep
 Multi-temperature fitting with thermodynamics as the parameterisation.
 
 The per-temperature scheme fits each run's rate constants independently, and
-two measured failures follow from that (2026-08-25, this campaign): the fitted
+two measured failures follow from that (2026-08-25): the fitted
 constants hop between ridge basins across temperature, so an Arrhenius
 regression through them is unusable -- and the equilibrium constants they imply
 translate into adsorption thermochemistry with POSITIVE entropies, which is
 impossible. Neither is a property of the data; both are properties of giving
-the optimiser 41 loosely coupled parameters where the physics has ~19.
+the optimiser many loosely coupled parameters where the physics has about half
+as many.
 
 This module fits the whole campaign JOINTLY under the physical structure:
 
@@ -37,8 +38,8 @@ constant at an unvisited temperature.
 
 STATUS: prototype, in-process. Fits here do not mint store artifacts; promoting
 this parameterisation into a `tcat-fit` model-spec variant (free_parameters in
-(log10A, Ea, dH, dS) with physical bounds) is a specification change on the
-September meeting agenda, deliberately cheap because mechanisms are data.
+(log10A, Ea, dH, dS) with physical bounds) is a specification change,
+deliberately cheap because mechanisms are data.
 """
 
 from __future__ import annotations
@@ -153,9 +154,9 @@ def score_candidates(model, result, candidates, *, targets, tau, dt=0.1,
     # the covariance diagonal for a parameter the guard refused -- an honest
     # statement that the data does not bound it -- and `np.linalg.pinv` on such
     # a matrix does not raise: LAPACK's SVD fails to converge and SPINS.
-    # Measured on the TST joint fit, where 14 of 19 parameters have unbounded
-    # prior variance: one 19x19 pinv ran over five minutes without returning,
-    # and the design burned 2h15m of a notebook execution before it was killed.
+    # Measured on a joint fit where most parameters had unbounded prior
+    # variance: one small pinv ran for minutes without returning, and the design
+    # burned hours of a notebook execution before it was killed.
     # A hang is the worst failure shape available, because it reads as progress.
     #
     # WHAT IT COSTS, since it is not free: holding the left-out parameters makes
@@ -380,7 +381,7 @@ def predicted_divergence(competitors, candidates, *, dt=0.1,
     Predicting the outlet of the DOSED species is legitimate for a designed
     run in a way it is not for the archive: a designed run logs its valve
     schedule, so the feed is known and the outlet is a real observable,
-    where B29's unlogged schedule forced the measured CO to serve as forcing.
+    where an unlogged valve schedule forces the measured CO to serve as forcing.
     """
     if len(competitors) != 2:
         raise ValueError(f"discrimination compares exactly 2 posteriors, "
@@ -547,10 +548,11 @@ def box_information(lower, upper, free):
     number about information if the prior it divides by is PROPER. On a sloppy
     model most of the prior's directions are near-null, and the ratio then
     measures the distance from unbounded rather than anything the candidate did.
-    Measured on the TST joint fit 2026-09-04, with the prior taken from the fit's
-    covariance alone: a reported gain of 4.7e7 per target, and predicted 95%
-    intervals of 1.3e6 kJ/mol on dH_CO2* shrinking to 5.7e3 -- both figures
-    outside the parameter's whole admissible range, so neither is an interval.
+    Measured on a joint fit of real PRBS data (2026-09-04), with the prior taken
+    from the fit's covariance alone: reported gains in the tens of millions per
+    target, and predicted 95% intervals on an adsorption enthalpy that started
+    and ended far outside the parameter's whole admissible range, so neither is
+    an interval.
     The ranking was still usable and the magnitudes were not, which is a bad
     state for a table someone reads.
 

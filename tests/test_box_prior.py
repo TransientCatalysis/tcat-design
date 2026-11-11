@@ -1,10 +1,10 @@
 """The per-temperature design's prior: fit curvature PLUS each parameter's box.
 
-Fragile 44 on the path that lacked it. Ds is a determinant ratio, so against a
-prior with near-null directions it measures distance from unbounded rather than
-information: on the notebook-1 posterior every one of 45 protocols reported a
-gain of 7.6e5 to 6.6e7 on a target whose prior sd (52.8 decades) exceeded its
-whole box.
+The proper-prior rule on the path that lacked it. Ds is a determinant ratio, so
+against a prior with near-null directions it measures distance from unbounded
+rather than information: on a posterior from measured data every candidate
+protocol reported an enormous gain on a target whose prior sd exceeded its whole
+box.
 """
 
 from __future__ import annotations
@@ -28,8 +28,8 @@ SPEC = EXAMPLES / "model-spec-co-ox-irreversible.json"
 @pytest.fixture(scope="module")
 def mech():
     if not SPEC.exists():
-        # Refuse rather than skip: a design test that passes by not running is
-        # fragile 27, and this one exists to catch a prior regression.
+        # Refuse rather than skip: a design test that passes by not running
+        # certifies nothing, and this one exists to catch a prior regression.
         pytest.fail(f"model spec not found at {SPEC}; set TCAT_STANDARD_EXAMPLES")
     return mechanism.from_document(json.loads(SPEC.read_text(encoding="utf-8")))
 
@@ -73,7 +73,7 @@ def test_an_unlocated_targets_gain_does_not_depend_on_how_unbounded_the_fit_said
 def test_a_huge_variance_does_not_erase_the_well_determined_constants(mech):
     """pinv's relative cutoff drops the SMALLEST variances once one variance is
     huge -- the best-determined directions. Measured with pinv: the gain fell
-    from 7.88e4 to 6.89e4 between target sd 1e3 and 1e6. The eigen-inverse
+    as the target sd grew from 1e3 to 1e6. The eigen-inverse
     keeps them, so the gain is monotone and converges."""
     gains = [_score(mech, sd).ds_gain for sd in (1e2, 1e3, 1e6, 1e9)]
     assert all(b >= a * (1 - 1e-6) for a, b in zip(gains, gains[1:])), gains

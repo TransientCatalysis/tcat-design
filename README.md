@@ -20,11 +20,10 @@ tcat-conform tcat-design --as tcat-design   # the gate
 
 ## Where it came from
 
-Extracted from [`tcat-campaign-coox`](https://github.com/TransientCatalysis/tcat-campaign-coox) on
-2026-09-09 with its history (`git filter-repo`, so `git log --follow` reaches the commits that
-wrote each module under `tcat_coox/`). The CO-oxidation campaign that exercises it stays there,
-as the first **campaign** repository; the measurements that shaped this code are in that
-repository's history and in the project's `LESSONS.md`.
+Extracted on 2026-09-09, with its history (`git filter-repo`, so `git log --follow` reaches
+the commits that wrote each module under `tcat_coox/`), from the CO-oxidation campaign
+repository it was developed in. That campaign is private; the measurements that shaped this
+code stay with it.
 
 ## Bounds tables
 
@@ -34,8 +33,8 @@ edited:
 
 | name | what it is |
 |---|---|
-| `prototype-2026-08-25` | inferred from the envelope of PSU's 2025 runs (186-240 C, CO 1-3.5%, 1-12 s bits); the default, kept so every design made under it re-mints. |
-| `rioux-2026-10-08` | the rig as PSU described it on 2026-10-08 (Dataerai `experimental_data/PSU/RIG.md`): two premixed streams each movable by half, the 1 s valve floor, a furnace of 25-500 C, and two **response constraints** read on each candidate's predicted CO2 trace (plateau above the MS floor of 1e-4, conversion at or under the 10% isothermal rule), plus a **schedule** (20 min per 10 K heating, 30 cooling, sublinear; run; refit). |
+| `prototype-2026-08-25` | inferred from the envelope of the first measured PRBS campaigns; the default, kept so every design made under it re-mints. |
+| `rioux-2026-10-08` | the PRBS rig as the lab that runs it described it: two premixed streams each movable by half, the 1 s valve floor, a furnace of 25-500 C, and two **response constraints** read on each candidate's predicted CO2 trace (plateau above the MS floor of 1e-4, conversion at or under the 10% isothermal rule), plus a **schedule** (20 min per 10 K heating, 30 cooling, sublinear; run; refit). |
 
 Under the rig table the temperature grid is cut from the window where a reference waveform
 satisfies both constraints (`src/tcat_design/rig.py`), candidates are enumerated over the two

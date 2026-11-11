@@ -2,14 +2,13 @@
 
 Two design-bounds tables exist and both are hashed by NAME (`--bounds`), so a design
 computed under either stays distinguishable: `prototype-2026-08-25` (design.py) was
-inferred from the 2025 runs; `rioux-2026-10-08` is the envelope PSU described on
-2026-10-08 (Dataerai `experimental_data/PSU/RIG.md`) with two numbers measured from the
-September 2026 runs (tcat-campaign-coox-metals `pipeline/rig_envelope.py`).
+inferred from the first measured campaigns; `rioux-2026-10-08` is the envelope the
+instrument lab described, with a signal floor and a noise level measured from later runs.
 
 What changed shape with the second table, and why it is not a bounds swap:
 
 * The furnace spans room temperature to 500 C, so a fixed temperature box is the wrong
-  object. The practical limits PSU named are both PREDICTIONS the scorer already makes
+  object. The practical limits the lab named are both PREDICTIONS the scorer already makes
   for every candidate -- the product must clear the mass spectrometer's floor, and the
   conversion must stay near the isothermal rule -- so they are `response_constraints`
   tested on each candidate's predicted CO2 trace, and the temperature grid is cut from
@@ -36,7 +35,7 @@ import numpy as np
 
 from tcat_kinetics import waveform
 
-#: PSU's PRBS rig, as described 2026-10-08. Every number names its source.
+#: The PRBS rig, as the lab that runs it described it. Every number names its source.
 RIOUX_BOUNDS = {
     "_provenance": (
         "Rioux group, PSU, 2026-10-08 (Alireza and Rob; Dataerai "
@@ -248,7 +247,7 @@ def response(bounds: dict, candidate: dict, y: np.ndarray, prediction: np.ndarra
     `prediction` is the scorer's observable, the predicted CO2 mole fraction at the
     outlet (scale x production, the fit's own convention), on the same grid as `y`. The
     plateau is where the pulsed feed sits within `plateau_fraction` of its high; the
-    conversion there is CO2 made over CO fed, PSU's steady-state conversion.
+    conversion there is CO2 made over CO fed, the lab's steady-state conversion.
     """
     rc = bounds.get("response_constraints")
     if not rc:

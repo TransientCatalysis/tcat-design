@@ -40,12 +40,11 @@ from . import rig
 
 #: PROTOTYPE design bounds, derived from the observed envelope of the real
 #: campaigns rather than from reactor limits nobody has supplied. Each entry
-#: records its derivation. To be superseded by Rioux-lab limits (MFC range, valve
-#: minimum dwell, furnace limits); the sign-off swaps numbers, not code. The
-#: sign-off ARRIVED on 2026-10-08 (Dataerai `experimental_data/PSU/RIG.md`): room T to
-#: 500 C with the practical limits set by the MS floor and the ~10% conversion rule,
-#: 1 s valve floor with no ceiling, two premixed streams each variable ±50%. The
-#: successor table (`rioux-2026-10-08`) is owed; this one stays, hashed by name. The
+#: records its derivation. Superseded by the instrument lab's own limits (MFC
+#: range, valve minimum dwell, furnace limits), which arrived on 2026-10-08: the
+#: practical limits are set by the MS floor and a conversion rule, the valve has a
+#: floor and no ceiling, and the rig's knobs are two premixed streams. Those are the
+#: successor table (`rioux-2026-10-08`, rig.py); this one stays, hashed by name. The
 #: whole table is hashed into every design artifact, so revised bounds produce
 #: distinguishable designs.
 PROTOTYPE_BOUNDS = {
@@ -187,8 +186,8 @@ def _precision(covariance):
     discards the SMALLEST variances -- the best-determined directions, which
     carry the largest precision. With one unlocated parameter at variance 1e12
     the cutoff reaches 1e-3 and every well-determined constant loses its
-    information: measured 2026-09-24, a Ds gain that had converged to 7.88e4 as
-    the target's prior sd grew fell to 6.89e4 at sd 1e6. A variance that is
+    information: measured 2026-09-24, a Ds gain that had converged as the
+    target's prior sd grew FELL again at a still larger sd. A variance that is
     merely huge is a direction with near-zero precision, which the eigen-inverse
     represents exactly; the box then bounds it.
     """
@@ -207,16 +206,16 @@ def bayesian_prior(prior_covariance, lower, upper, free_indices):
     are different quantities that happen to share a name.
 
     Why the box: Ds is a determinant RATIO, so it is a number about information
-    only if the prior it divides by is proper -- fragile 44, fixed on the joint
-    path by `criteria.box_information` and, until 2026-09-24, missing here.
-    Measured on the notebook-1 posterior (B29 200 C, irreversible spec): the
-    single Ds target k4 entered with prior sd 52.8 decades, wider than its whole
-    21-decade box, so every one of 45 protocols reported a "gain" of 7.6e5 to
-    6.6e7 -- distance from unbounded, not information. With the box the gains
-    fall ~100x (7.8e3 to 6.8e5). The ranking on that grid did not change
-    (Spearman 1.0000), so the defect was in every reported magnitude rather
-    than in that decision; nothing guarantees the ranking survives on another
-    posterior, which is why the magnitudes are not the only reason to fix it.
+    only if the prior it divides by is proper -- fixed on the joint path by
+    `criteria.box_information` and, until 2026-09-24, missing here. Measured on
+    a per-temperature posterior from real PRBS data: the single Ds target
+    entered with a prior sd wider than its whole box, so every candidate
+    protocol reported an enormous "gain" -- distance from unbounded, not
+    information. With the box the gains fall by about two orders of magnitude.
+    The ranking on that grid did not change, so the defect was in every reported
+    magnitude rather than in that decision; nothing guarantees the ranking
+    survives on another posterior, which is why the magnitudes are not the only
+    reason to fix it.
 
     `prior_covariance` is the FREE block, as `score_candidate` has always taken
     it; `lower`/`upper` are full-length (see `parameter_bounds`).
