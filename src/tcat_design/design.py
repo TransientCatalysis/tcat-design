@@ -172,8 +172,9 @@ def block_from_run(run: dict, *, target_fraction: float = 1 / 3) -> PosteriorBlo
     """Read one run of a per-temperature fit report into a design block.
 
     The free set is the run's `geometry.free` (the fit's own determination);
-    `pinned` and `geometry.refused_by_guard` are HELD, with the reason, at their
-    values. A free parameter whose covariance row is not finite cannot enter a
+    `pinned`, `geometry.refused_by_guard` and `conditional_on` (a constant the fit
+    determined only through a held value it did not identify) are HELD, with the
+    reason, at their values. A free parameter whose covariance row is not finite cannot enter a
     precision and is held too, saying so. A fit minted before geometry was recorded
     falls back to "every unpinned parameter with a finite positive variance", and
     the block records which source it used.
@@ -200,6 +201,12 @@ def block_from_run(run: dict, *, target_fraction: float = 1 / 3) -> PosteriorBlo
                          f"vector has {len(names)} entries")
     index = {n: i for i, n in enumerate(names)}
     pinned = {vector_name(k): float(v) for k, v in (run.get("pinned") or {}).items()}
+    # A constant the fit determined only through a held parameter that carries its
+    # own uncertainty (the anchor's undetermined scale) is designed as held: the
+    # information a candidate adds about it is information about the held value,
+    # which this run cannot move (`FitResult.conditional_on`).
+    conditional = {vector_name(k): [vector_name(h) for h in v]
+                   for k, v in (run.get("conditional_on") or {}).items()}
     geometry = run.get("geometry") or {}
     refused = {vector_name(n) for n in geometry.get("refused_by_guard") or []}
 
@@ -224,6 +231,11 @@ def block_from_run(run: dict, *, target_fraction: float = 1 / 3) -> PosteriorBlo
         elif name in refused:
             held.append({"name": name, "value": float(estimate[i]),
                          "reason": "refused by the fit's derivative guard; held at its value"})
+        elif name in conditional:
+            held.append({"name": name, "value": float(estimate[i]),
+                         "reason": f"determined only conditional on {', '.join(conditional[name])}, "
+                                   "which the fit held at a value it did not identify; designing "
+                                   "on it would design on that value, so it is held"})
         elif name not in free_names:
             held.append({"name": name, "value": float(estimate[i]),
                          "reason": f"not in the fit's free set ({source}); held at its value"})

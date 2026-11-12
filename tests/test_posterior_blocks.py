@@ -58,6 +58,22 @@ def test_what_the_fit_held_is_reported_as_held_with_its_reason():
     assert [block.names[i] for i in block.free] == ["log10_k1", "log10_k_1", "log10_k2", "log10_k3"]
 
 
+def test_a_constant_determined_only_through_an_unidentified_held_scale_is_held():
+    """k2 has a variance of a hundredth of a decade on this run, but only because the
+    run held a scale the anchor did not identify (`conditional_on`): its information
+    is information about the held value, so the design holds it and says why."""
+    run = _run()
+    run["conditional_on"] = {"k2": ["log10_scale"]}
+    block = design.block_from_run(run)
+    held = {h["name"]: h["reason"] for h in block.held}
+    assert "conditional on log10_scale" in held["log10_k2"]
+    assert "log10_k2" not in [block.names[i] for i in block.free]
+    assert "log10_k2" not in [c["name"] for c in block.coordinates]
+    # without the mark, the same run designs on k2 (the old behaviour, still right
+    # under a scale held at its physical value)
+    assert "log10_k2" in [block.names[i] for i in design.block_from_run(_run()).free]
+
+
 def test_the_free_set_is_the_fits_geometry_not_the_covariance():
     """A parameter with a perfectly good variance that the fit's geometry did not
     leave free is held: the fit's determination wins."""

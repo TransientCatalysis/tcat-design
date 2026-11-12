@@ -5,7 +5,7 @@ abstract: >-
   Implements the declared tool `tcat-design`. Reads a fit artifact's report and provenance (never fit code): the fit's free set, held set and geometry, its solver and time step; depends on the kinetics library for the forward model.
 type: software
 version: 0.3.0
-date-released: "2026-09-09"
+date-released: "2026-11-12"
 license: MIT
 repository-code: "https://github.com/TransientCatalysis/tcat-design"
 keywords:
