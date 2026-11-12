@@ -148,3 +148,13 @@ def test_a_coefficient_that_rounds_to_one_is_named_without_a_power():
     printed as `log10(k2*scale^1)`."""
     assert design._combination_name({"log10_k2": 1.0, "log10_scale": 0.9999987}) == "log10(k2*scale)"
     assert design._combination_name({"log10_k1": 1.0, "log10_k3": -0.5}) == "log10(k1/k3^0.5)"
+
+
+def test_a_posterior_block_carries_its_runs_scale_policy():
+    """`block_from_run` keeps the run's `scale_policy`, which is where the design's
+    per-block prior box is read from (`design.parameter_bounds`)."""
+    run = _run()
+    run["scale_policy"] = {"policy": "fitted", "bounds": [-3.0, 1.5]}
+    block = design.block_from_run(run)
+    assert block.scale_policy == {"policy": "fitted", "bounds": [-3.0, 1.5]}
+    assert design.block_from_run(_run()).scale_policy == {}

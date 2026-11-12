@@ -201,3 +201,40 @@ def test_the_budget_is_read_although_it_is_not_hashed():
     ctx = SimpleNamespace(parameters={}, args=SimpleNamespace(params=[("design_budget_s", 5)]))
     assert cli._budget_s(ctx) == 5.0
     assert cli._budget_s(SimpleNamespace(parameters={}, args=SimpleNamespace(params=[]))) == 900.0
+
+
+def test_the_observed_species_is_read_from_the_list_tcat_fit_writes(toy_store, capsys):
+    """tcat-fit writes `observed_species` as a LIST at the report's top level (the
+    joint path always did); read as a single species it was never in the mechanism,
+    so every joint fit was refused as observing a gas the mechanism lacks."""
+    store, table = toy_store
+    report_path = store.path_for(FIT_ID) / "report.json"
+    report = json.loads(report_path.read_text())
+    report["observed_species"] = ["CO2"]
+    report_path.write_text(json.dumps(report))
+    assert _design(store, table) == 0
+    out = store.path_for(capsys.readouterr().out.strip())
+    forward = json.loads((out / "design-report.json").read_text())["forward_model"]
+    assert forward["observed_species"] == "CO2"
+    assert forward["observed_species_from"] == "the fit's report"
+
+
+def test_the_observed_species_is_read_from_the_runs_when_the_top_level_is_absent(toy_store, capsys):
+    store, table = toy_store
+    report_path = store.path_for(FIT_ID) / "report.json"
+    report = json.loads(report_path.read_text())
+    for run in report["runs"]:
+        run["observed_species"] = "N2O"
+    report_path.write_text(json.dumps(report))
+    assert _design(store, table) == 2
+    assert "N2O" in capsys.readouterr().err
+
+
+def test_a_fit_that_scored_several_species_is_refused_by_name(toy_store, capsys):
+    store, table = toy_store
+    report_path = store.path_for(FIT_ID) / "report.json"
+    report = json.loads(report_path.read_text())
+    report["observed_species"] = ["CO", "CO2"]
+    report_path.write_text(json.dumps(report))
+    assert _design(store, table) == 2
+    assert "observed_species" in capsys.readouterr().err

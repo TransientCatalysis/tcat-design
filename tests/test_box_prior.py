@@ -116,3 +116,15 @@ def test_score_candidate_requires_the_bounds(mech):
         design.score_candidate(mech, _candidate(), free_estimate=np.zeros(n),
                                prior_covariance=np.eye(n), free_indices=list(range(n)),
                                target_positions=[0], sigma2=1e-8, dt=0.05)
+
+
+def test_the_design_prior_box_is_the_scale_box_the_fit_recorded(mech):
+    """The scale's box is read from the run's `scale_policy`, not the fixed default:
+    the fitter centres it on the record's physical value, and a prior box the fit was
+    not refused outside of is a second, drifting copy."""
+    lower, upper = design.parameter_bounds(mech, {"policy": "fitted", "bounds": [-3.0, 1.5]})
+    assert (lower[-1], upper[-1]) == (-3.0, 1.5)
+    default_lower, default_upper = design.parameter_bounds(mech)
+    assert (default_lower[-1], default_upper[-1]) != (-3.0, 1.5)
+    assert np.array_equal(lower[:-1], default_lower[:-1])
+

@@ -34,7 +34,7 @@ from . import design as design_mod
 from . import rig
 from tcat_kinetics import integrate as kint
 from tcat_kinetics import mechanism as mech_mod
-from tcat_kinetics._cli import _short_name
+from tcat_tool.sdk import short_name
 from tcat_kinetics.thermo_model import JOINT_PARAMETERISATIONS, build_from_spec
 from .criteria import BOX_PRIOR_Z, DesignBudgetExceeded, greedy_campaign, predicted_divergence, score_candidates
 from .posterior import Posterior
@@ -51,9 +51,10 @@ DEFAULT_N_CANDIDATES = 240
 #: The only protocol family the grid enumerates.
 PROTOCOLS = ("prbs",)
 
-#: What tcat-fit fits when its report does not name the observed species: the CO2
-#: outlet, on its differential and joint paths. Used only for a report that records
-#: none, and the design report says which source it used.
+#: What tcat-fit fitted when its report does not name the observed species: the CO2
+#: outlet, on its differential and joint paths. Kept ONLY for reports minted before
+#: tcat-fit recorded `observed_species` (per run, and at the report's top level on
+#: both paths, since contract 0.10.0); the design report says which source it used.
 FIT_OBSERVED_WHEN_UNRECORDED = "CO2"
 
 
@@ -255,7 +256,7 @@ def _rank_rows(rows, table, rig_temperature_k):
 def _design_name(_args, inputs) -> str:
     stem = inputs[0].split("-20")[0] if inputs else "design"
     parts = [p for p in stem.split("-") if p not in ("fit", "conc", "canon")]
-    return _short_name("-".join(parts) + "-next") if parts else "design"
+    return short_name("-".join(parts) + "-next") if parts else "design"
 
 
 #: Each criterion's own GAIN, per dimension, which is what the ranking reads: blocks
@@ -309,6 +310,31 @@ def _check_request(ctx: RunContext, criterion: str) -> None:
             "input is read only under criterion=max-discrimination (the competing hypothesis).")
 
 
+def _observed_species(ctx: RunContext, index: int, report: dict) -> tuple:
+    """(species, where it was read) for the fit at input `index`.
+
+    tcat-fit records the species at the report's top level as a list (one entry per
+    distinct species across runs; a joint report has always written it so) and on
+    each run. A string is read as one species. Several species are refused by name:
+    the candidates are predicted on one observable. Absent everywhere -- a report
+    minted before tcat-fit recorded it -- the fitter's fixed channel of that time."""
+    observed = report.get("observed_species")
+    if observed is None:
+        per_run = {r["observed_species"] for r in report.get("runs") or []
+                   if r.get("observed_species")}
+        if per_run:
+            observed = sorted(per_run)
+    if observed is None:
+        return FIT_OBSERVED_WHEN_UNRECORDED, "tcat-fit's fitted channel (the report records none)"
+    if isinstance(observed, str):
+        return observed, "the fit's report"
+    observed = list(observed)
+    if len(observed) != 1:
+        raise ToolError(f"input {index} ({ctx.inputs[index]}): observed_species is {observed}; "
+                        "a design predicts one observable, and this fit scored several")
+    return str(observed[0]), "the fit's report"
+
+
 def _fit_settings(ctx: RunContext, index: int, report: dict, mech) -> dict:
     """The forward model the fit at input `index` was estimated under.
 
@@ -321,11 +347,7 @@ def _fit_settings(ctx: RunContext, index: int, report: dict, mech) -> dict:
     if params.get("dt") is None:
         raise ToolError(f"input {index} ({ctx.inputs[index]}): the fit's provenance records no "
                         "`dt`, so its candidates cannot be integrated on the fit's own grid")
-    observed = report.get("observed_species")
-    source = "the fit's report"
-    if observed is None:
-        observed = FIT_OBSERVED_WHEN_UNRECORDED
-        source = "tcat-fit's fitted channel (the report records none)"
+    observed, source = _observed_species(ctx, index, report)
     if observed not in mech.gas:
         raise ToolError(f"input {index} ({ctx.inputs[index]}): the fit observes {observed!r}, "
                         f"which is not a gas of {mech.spec_id} ({list(mech.gas)})")
@@ -445,13 +467,16 @@ def _design_per_temperature(ctx, mech, report, criterion, settings, table_name, 
     ctx.log(f"scoring {len(grid)} of {len(full_grid)} candidates under {table_name} "
             f"(solver {solver}, dt {dt:g} s, observable {observed})")
 
-    bounds = design_mod.parameter_bounds(mech)
+    # Each block's box is the one ITS run was fitted in (the scale box is centred on
+    # that run's record), so the prior box differs between temperatures when the
+    # records do.
+    bounds_of = {b.label: design_mod.parameter_bounds(mech, b.scale_policy) for b in usable}
     _integrate, production = kint.compile_integrator(mech, solver)
     scores = []
     for i, candidate in enumerate(grid):
         block = by_temperature[round(float(candidate["base_conditions"]["temperature_K"]), 2)]
         scores.append(design_mod.score_against_block(
-            mech, candidate, block, dt=dt, bounds=bounds, table=table, solver=solver,
+            mech, candidate, block, dt=dt, bounds=bounds_of[block.label], table=table, solver=solver,
             observed=observed, production=production))
         if (i + 1) % 40 == 0:
             ctx.log(f"  {i + 1}/{len(grid)}")
@@ -517,6 +542,7 @@ def _design_per_temperature(ctx, mech, report, criterion, settings, table_name, 
 
     def block_entry(b):
         entry = b.as_dict()
+        bounds = bounds_of[b.label]
         entry["prior_box"] = {b.names[i]: [float(bounds[0][i]), float(bounds[1][i])]
                               for i in b.free}
         return entry

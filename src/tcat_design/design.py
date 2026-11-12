@@ -37,7 +37,7 @@ import numpy as np
 
 from tcat_kinetics import integrate as _int
 from tcat_kinetics import waveform
-from tcat_kinetics.data import LOG10_SCALE_BOUNDS, constant_bounds
+from tcat_kinetics.data import constant_bounds, fitted_scale_box
 
 from .criteria import bayesian_prior, determined_basis, posterior_criteria
 from . import rig
@@ -92,6 +92,8 @@ class PosteriorBlock:
     sigma2: float
     geometry_source: str
     other_runs: list = field(default_factory=list)
+    #: the run's `scale_policy` as the fit recorded it: where its scale box comes from
+    scale_policy: dict = field(default_factory=dict)
 
     @property
     def free_covariance(self) -> np.ndarray:
@@ -311,7 +313,8 @@ def block_from_run(run: dict, *, target_fraction: float = 1 / 3) -> PosteriorBlo
     return PosteriorBlock(label=str(run["label"]), temperature_K=float(run["temperature_K"]),
                           names=names, estimate=estimate, covariance=covariance, free=free,
                           held=held, combinations=combinations, coordinates=rows,
-                          targets=targets, sigma2=sigma2, geometry_source=source)
+                          targets=targets, sigma2=sigma2, geometry_source=source,
+                          scale_policy=dict(run.get("scale_policy") or {}))
 
 
 def posterior_blocks(report: dict) -> list:
@@ -360,17 +363,21 @@ class DesignScore:
     response: dict = field(default_factory=dict)
 
 
-def parameter_bounds(mech):
+def parameter_bounds(mech, scale_policy=None):
     """(lower, upper) over the full fitted vector: the constants, then the scale.
 
-    The same bounds the fitter enforces (`data.constant_bounds` from the
-    specification, `LOG10_SCALE_BOUNDS` for the site-count scale), so the box a
-    design treats as prior knowledge is exactly the box the fit was refused
-    outside -- not a second, drifting copy.
+    The same bounds the fitter enforced (`data.constant_bounds` from the
+    specification; for the site-count scale, the box the fit RECORDED in the run's
+    `scale_policy`, read by `fitted_scale_box`), so the box a design treats as prior
+    knowledge is exactly the box the fit was refused outside -- not a second,
+    drifting copy. The fitter centres the scale box on the record's physical value
+    when the record states one; the fixed default box is the right one only for a
+    record that states none (and for a report minted before the box was recorded).
     """
     kb = constant_bounds(mech)
-    lower = np.concatenate([kb[:, 0], [LOG10_SCALE_BOUNDS[0]]])
-    upper = np.concatenate([kb[:, 1], [LOG10_SCALE_BOUNDS[1]]])
+    scale_lower, scale_upper = fitted_scale_box(scale_policy)
+    lower = np.concatenate([kb[:, 0], [scale_lower]])
+    upper = np.concatenate([kb[:, 1], [scale_upper]])
     return lower, upper
 
 
