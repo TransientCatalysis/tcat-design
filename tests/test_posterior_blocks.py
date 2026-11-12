@@ -141,3 +141,10 @@ def test_the_greedy_campaign_runs_on_the_priors_own_subspace():
     assert chosen[0]["name"] == "a"
     assert chosen[1]["cumulative_gain_per_target"] >= chosen[0]["cumulative_gain_per_target"]
     assert np.isfinite(final_sd).all()
+
+
+def test_a_coefficient_that_rounds_to_one_is_named_without_a_power():
+    """A pair found from the covariance has coefficients like 0.9999987, which once
+    printed as `log10(k2*scale^1)`."""
+    assert design._combination_name({"log10_k2": 1.0, "log10_scale": 0.9999987}) == "log10(k2*scale)"
+    assert design._combination_name({"log10_k1": 1.0, "log10_k3": -0.5}) == "log10(k1/k3^0.5)"

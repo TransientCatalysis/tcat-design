@@ -66,7 +66,8 @@ def _combination_name(coefficients: dict) -> str:
     out = ""
     for i, (name, c) in enumerate(coefficients.items()):
         base = _display(name)
-        term = base if np.isclose(abs(c), 1.0) else f"{base}^{abs(c):.3g}"
+        power = f"{abs(c):.3g}"          # the name shows 3 significant figures
+        term = base if power == "1" else f"{base}^{power}"
         if i == 0:
             out = term if c > 0 else f"1/{term}"
         else:
