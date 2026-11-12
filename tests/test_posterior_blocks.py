@@ -58,20 +58,35 @@ def test_what_the_fit_held_is_reported_as_held_with_its_reason():
     assert [block.names[i] for i in block.free] == ["log10_k1", "log10_k_1", "log10_k2", "log10_k3"]
 
 
-def test_a_constant_determined_only_through_an_unidentified_held_scale_is_held():
+def test_a_constant_determined_only_through_an_unidentified_held_scale_is_its_product():
     """k2 has a variance of a hundredth of a decade on this run, but only because the
-    run held a scale the anchor did not identify (`conditional_on`): its information
-    is information about the held value, so the design holds it and says why."""
+    run held a scale the anchor did not identify (`conditional_on`). It stays a
+    coordinate -- holding it would drop a nuisance the candidate's information must be
+    shared with, and credit the experiment with the hold (a gain of 16 per target where
+    the honest one was under 2, on the example) -- and it is named as the product the
+    data fixes, read from the fit's sensitivity, never as k2."""
     run = _run()
     run["conditional_on"] = {"k2": ["log10_scale"]}
+    run["held_scale"] = {"scale_sensitivity": [0.0, 0.0, -1.0, 0.0, 0.0, 0.0]}
     block = design.block_from_run(run)
-    held = {h["name"]: h["reason"] for h in block.held}
-    assert "conditional on log10_scale" in held["log10_k2"]
-    assert "log10_k2" not in [block.names[i] for i in block.free]
-    assert "log10_k2" not in [c["name"] for c in block.coordinates]
-    # without the mark, the same run designs on k2 (the old behaviour, still right
-    # under a scale held at its physical value)
-    assert "log10_k2" in [block.names[i] for i in design.block_from_run(_run()).free]
+    names = [c["name"] for c in block.coordinates]
+    assert "log10(k2*scale)" in names and "log10_k2" not in names
+    combination = next(c for c in block.combinations if c["name"] == "log10(k2*scale)")
+    assert combination["coefficients"] == {"log10_k2": 1.0, "log10_scale": 1.0}
+    assert "conditional_on" in combination["from"]
+    assert combination["unresolved"] == "log10(k2/scale)"
+    assert "log10_k2" in [block.names[i] for i in block.free]
+    assert not any(h["name"] == "log10_k2" for h in block.held)
+    # without the mark, the same run names the coordinate k2 (right under a scale held
+    # at its physical value, where k2 itself is what is determined)
+    assert "log10_k2" in [c["name"] for c in design.block_from_run(_run()).coordinates]
+
+
+def test_a_conditional_constant_without_its_sensitivity_is_refused_by_name():
+    run = _run()
+    run["conditional_on"] = {"k2": ["log10_scale"]}
+    with pytest.raises(ValueError, match="scale_sensitivity"):
+        design.block_from_run(run)
 
 
 def test_the_free_set_is_the_fits_geometry_not_the_covariance():

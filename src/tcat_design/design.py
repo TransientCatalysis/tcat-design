@@ -163,6 +163,32 @@ def _identifiable_row(names: list, cov2: np.ndarray, loadings=None) -> tuple[dic
             {a: 1.0, b: float(large[1] / large[0])})
 
 
+def _conditional_combinations(run: dict, names: list) -> dict:
+    """{vector name: combination coefficients} for each constant the fit records as
+    determined only through a held scale it did not identify, read from the run's
+    `conditional_on` and `held_scale.scale_sensitivity` (d log10 k / d log10 scale):
+    `{log10_k2: 1, log10_scale: -sensitivity}`, i.e. `log10(k2*scale)` when the
+    sensitivity is -1. A constant conditional on anything but the scale, or without a
+    recorded sensitivity, is refused by name rather than guessed."""
+    marked = run.get("conditional_on") or {}
+    if not marked:
+        return {}
+    sensitivity = dict(zip(run["constants"], (run.get("held_scale") or {}).get("scale_sensitivity", [])))
+    out = {}
+    for constant, on in marked.items():
+        if [vector_name(h) for h in on] != [SCALE] or constant not in sensitivity:
+            raise ValueError(
+                f"run {run.get('label')}: conditional_on {constant!r}: {on!r} needs the fit's "
+                "held_scale.scale_sensitivity for it, and only a held scale is supported")
+        out[vector_name(constant)] = {vector_name(constant): 1.0,
+                                      SCALE: -float(sensitivity[constant])}
+    unknown = sorted(set(out) - set(names))
+    if unknown:
+        raise ValueError(f"run {run.get('label')}: conditional_on names {unknown}, which the "
+                         f"fitted vector {names} does not carry")
+    return out
+
+
 def _projected(row: np.ndarray, basis: np.ndarray) -> float:
     """How much of a coordinate the fit determined: |row U| / |row|."""
     return float(np.linalg.norm(row @ basis) / max(np.linalg.norm(row), 1e-300))
@@ -172,9 +198,10 @@ def block_from_run(run: dict, *, target_fraction: float = 1 / 3) -> PosteriorBlo
     """Read one run of a per-temperature fit report into a design block.
 
     The free set is the run's `geometry.free` (the fit's own determination);
-    `pinned`, `geometry.refused_by_guard` and `conditional_on` (a constant the fit
-    determined only through a held value it did not identify) are HELD, with the
-    reason, at their values. A free parameter whose covariance row is not finite cannot enter a
+    `pinned` and `geometry.refused_by_guard` are HELD, with the reason, at their
+    values. A constant in `conditional_on` (determined only through a held scale the
+    fit did not identify) stays free and is designed on as the combination it stands
+    for, `log10(k2*scale)`, read from the fit's recorded sensitivity. A free parameter whose covariance row is not finite cannot enter a
     precision and is held too, saying so. A fit minted before geometry was recorded
     falls back to "every unpinned parameter with a finite positive variance", and
     the block records which source it used.
@@ -201,12 +228,14 @@ def block_from_run(run: dict, *, target_fraction: float = 1 / 3) -> PosteriorBlo
                          f"vector has {len(names)} entries")
     index = {n: i for i, n in enumerate(names)}
     pinned = {vector_name(k): float(v) for k, v in (run.get("pinned") or {}).items()}
-    # A constant the fit determined only through a held parameter that carries its
-    # own uncertainty (the anchor's undetermined scale) is designed as held: the
-    # information a candidate adds about it is information about the held value,
-    # which this run cannot move (`FitResult.conditional_on`).
-    conditional = {vector_name(k): [vector_name(h) for h in v]
-                   for k, v in (run.get("conditional_on") or {}).items()}
+    # A constant the fit determined only through a held scale it did not identify
+    # (`FitResult.conditional_on`) is, on this run, the COMBINATION the data fixes:
+    # with the scale held, moving the constant is moving `k2 * scale^c`, where
+    # c = -d(k2)/d(scale) is the fit's own sensitivity. It stays a coordinate --
+    # holding it would drop a nuisance the candidate's information has to be shared
+    # with, and credit the experiment with what the hold assumed -- and it is NAMED
+    # as that combination, never as the bare constant.
+    conditional = _conditional_combinations(run, names)
     geometry = run.get("geometry") or {}
     refused = {vector_name(n) for n in geometry.get("refused_by_guard") or []}
 
@@ -231,11 +260,6 @@ def block_from_run(run: dict, *, target_fraction: float = 1 / 3) -> PosteriorBlo
         elif name in refused:
             held.append({"name": name, "value": float(estimate[i]),
                          "reason": "refused by the fit's derivative guard; held at its value"})
-        elif name in conditional:
-            held.append({"name": name, "value": float(estimate[i]),
-                         "reason": f"determined only conditional on {', '.join(conditional[name])}, "
-                                   "which the fit held at a value it did not identify; designing "
-                                   "on it would design on that value, so it is held"})
         elif name not in free_names:
             held.append({"name": name, "value": float(estimate[i]),
                          "reason": f"not in the fit's free set ({source}); held at its value"})
@@ -307,6 +331,16 @@ def block_from_run(run: dict, *, target_fraction: float = 1 / 3) -> PosteriorBlo
             continue
         row = np.zeros(len(free))
         row[position[names[i]]] = 1.0
+        if names[i] in conditional:
+            coefficients = conditional[names[i]]
+            name = _combination_name(coefficients)
+            combinations.append({
+                "name": name, "coefficients": coefficients,
+                "unresolved": _combination_name({names[i]: 1.0, SCALE: -coefficients[SCALE]}),
+                "from": "the fit's conditional_on: the scale is held at a value the fit did not "
+                        "identify, so this run determines the constant only as this product"})
+            rows.append({"name": name, "kind": "combination", "row": row})
+            continue
         rows.append({"name": names[i], "kind": "parameter", "row": row})
 
     sd = [float(np.sqrt(max(r["row"] @ cov_free @ r["row"], 0.0))) for r in rows]
