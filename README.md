@@ -8,9 +8,9 @@ A **tool spoke**: one CLI, `tcat-design`, implementing the declared tool `tcat-d
 
 ```bash
 pip install "git+https://github.com/TransientCatalysis/tcat-data-standard.git@main"
-pip install "git+https://github.com/TransientCatalysis/tcat-tool-standard.git@main"   # private: token
+pip install "git+https://github.com/TransientCatalysis/tcat-tool-standard.git@main"
 pip install "git+https://github.com/TransientCatalysis/tcat-kinetics.git@main"
-pip install -e ".[fit,dev]"
+pip install -e ".[dev]"
 ```
 
 ```bash
@@ -24,6 +24,60 @@ Extracted on 2026-09-09, with its history (`git filter-repo`, so `git log --foll
 the commits that wrote each module under `tcat_coox/`), from the CO-oxidation campaign
 repository it was developed in. That campaign is private; the measurements that shaped this
 code stay with it.
+
+## What it reads from the fit
+
+`tcat-design --in <fit>` reads the fit artifact whole and re-derives nothing the fit decided:
+
+- **The forward model is the fit's.** Candidates are integrated with the fit's solver and time
+  step (its provenance parameters; a solver the fit did not name is its path's default) and
+  scored on the fit's observed species (its report's `observed_species`, or CO2, the channel
+  tcat-fit fits, when the report records none). There is no `dt` parameter. A mechanism without
+  that gas, and a rig table whose `response_constraints.product` is another species, are
+  refused by name.
+- **The free set is the fit's.** Per run, `geometry.free` is what is designed on; `pinned`,
+  `geometry.refused_by_guard`, and any parameter or direction with zero variance in the fit's
+  guarded covariance are HELD at their values and reported as held, with the reason. The
+  covariance's zero means "held", not "known exactly", so the prior is formed on the subspace
+  the fit determined (`criteria.determined_basis`), plus each parameter's box.
+- **One degree of freedom is designed on as one.** Two free constants that are one degree of
+  freedom -- a two-constant flat direction in the fit's geometry, or a fitted correlation of at
+  least 0.95 -- become one coordinate, their identifiable combination (for example
+  `log10(k1/k_1)`, the log of the equilibrium constant), and the partner along the ridge is
+  reported as unresolved. Nothing is pinned to make a ridge invertible.
+- **One temperature, one posterior.** A per-temperature fit predicts only the temperatures it
+  fitted, so candidates are enumerated only at fitted temperatures inside the rig table's
+  temperature box, and each is scored against its own temperature's run (where two runs share a
+  temperature, the one whose fit determined the most directions, then the best R^2).
+- **Ranked by each criterion's own gain, per dimension**: `ds_gain_per_target` for ds-optimal,
+  `d_gain_per_parameter` for d-optimal, `e_gain` for e-optimal, so blocks whose free sets differ
+  in size compare; with `--rig-temperature-k`, that same gain per wall-clock hour. Ds targets are
+  the worst-determined third of each block's coordinates.
+
+### design-report.json (per-temperature posterior)
+
+| field | |
+|---|---|
+| `forward_model` | `solver`, `dt_s`, `observed_species` and where the species was read from |
+| `blocks[]` | one per designed temperature: `run`, `temperature_K`, `other_runs_at_this_temperature`, `free`, `held` (`name`, `value`, `reason`), `combinations` (`name`, `coefficients`, `unresolved`, `from`), `coordinates`, `ds_targets`, `residual_variance`, `free_set_from`, `prior_box` |
+| `temperature_grid` | the fitted temperatures, those designed at, and any outside the table's box |
+| `ranking[]` | per candidate: `run`, the conditions, `ds_gain`, `ds_gain_per_target`, `d_gain_per_parameter`, `e_gain`, the three minimised criteria, `dir_ratio`, `response`, `schedule_min`, `information_rate_per_h` |
+| `prior`, `ranked_by`, `bounds`, `bounds_name`, counts, `refusals`, `caveats` | as before |
+
+Changed in this version: `pinned` (the former fix-and-design pins) is gone, replaced by each
+block's `held`; the top-level `ds_targets` and the per-parameter `prior` box moved into
+`blocks[]`; the ranking reads per-dimension gains. A joint (thermodynamic) posterior's report
+and the max-discrimination report gain `forward_model`; max-discrimination's `observables` are
+the channels actually scored (the fits' observable and the dosed species).
+
+## Refusals
+
+Besides the rig-table refusals below: an unknown `--param` (at planning, so a dry run cannot hand
+out an id the run would refuse); `protocol` other than `prbs`; a second `--in` outside
+`criterion=max-discrimination`; `--rig-temperature-k` under max-discrimination; two competitors
+integrated at different time steps or observing different species; a fit integrated under a
+solver that is not a marching integrator. `design_budget_s` is read from the command line (it is
+deliberately not hashed) and bounds the joint path's scoring.
 
 ## The rig table
 
@@ -91,7 +145,8 @@ With response constraints, the temperature grid is cut from the window where a r
 waveform satisfies both (`src/tcat_design/rig.py`), and a refused candidate is reported with
 its reason and never costs a Jacobian. With a schedule and `--rig-temperature-k`, the ranking is
 **information per wall-clock hour** (log gain over ramp + run + refit) rather than gain alone.
-`n_candidates` thins the grid by an even stride, never by taking its head. Sampling a subset of
+`n_candidates` (default 240) caps the candidates scored, thinning the grid by an even stride,
+never by taking its head (per oxygen level under max-discrimination). Sampling a subset of
 masses is refused by name: no calibration can consume it (tcat-calibrate-ms#8).
 `criterion=max-discrimination` runs on a box table only, and contrasts the table's oxygen
 co-feed with zero oxygen.

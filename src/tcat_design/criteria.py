@@ -1,91 +1,34 @@
-"""Design criteria over a joint posterior: Ds on a REDUCED, full-rank information matrix with a box prior, the greedy campaign, and the budget that refuses rather than truncates. Depends on the kinetics library only -- it reads the fit's report artifact.
+"""Design criteria shared by both posteriors, and the joint (thermodynamic) path.
 
-Split out of tcat_coox/campaign.py on 2026-09-08; that module's docstring is kept below for the record.
+One prior (`bayesian_prior`: the fit's precision plus each parameter's box, on the
+subspace the fit determined), one inverse (`_precision`), one log-determinant
+(`_logdet`) and one set of criteria (`posterior_criteria`) serve the
+per-temperature scorer in `design.py` and the joint scorer here, so a gain means
+the same thing on both paths.
 
----
-
-Multi-temperature fitting with thermodynamics as the parameterisation.
-
-The per-temperature scheme fits each run's rate constants independently, and
-two measured failures follow from that (2026-08-25): the fitted
-constants hop between ridge basins across temperature, so an Arrhenius
-regression through them is unusable -- and the equilibrium constants they imply
-translate into adsorption thermochemistry with POSITIVE entropies, which is
-impossible. Neither is a property of the data; both are properties of giving
-the optimiser many loosely coupled parameters where the physics has about half
-as many.
-
-This module fits the whole campaign JOINTLY under the physical structure:
-
-  - forward constants follow Arrhenius:  log10 k_f(T) = log10A - Ea/(RT ln10)
-  - every reverse constant follows detailed balance from fitted adsorption
-    thermochemistry:  dG_ads,a(T) = dH_a - T dS_a  per adsorbate, relative to
-    a declared GAS PARENT (CO* from CO, O* from 1/2 O2, ...), with dS bounded
-    NON-POSITIVE because adsorption always loses entropy.
-
-With per-adsorbate parents the gas tables cancel out of every pure adsorption
-step and enter only where a step interconverts species with different parents
--- for CO oxidation, exactly once, as the overall reaction dG(T). So the fitted
-quantities are directly the adsorption enthalpies and entropies, anchored to
-gas thermochemistry, and temperature dependence is a fitted property with an
-interval rather than a regression through basin-hopping point estimates.
-
-Design lives here too, because under this parameterisation TEMPERATURE is a
-design variable: dH and dS are resolved by the slope of dG against T, so where
-in T the next run goes matters more than its waveform -- a question the
-per-temperature scheme could not even pose, since it had no model of a rate
-constant at an unvisited temperature.
-
-STATUS: prototype, in-process. Fits here do not mint store artifacts; promoting
-this parameterisation into a `tcat-fit` model-spec variant (free_parameters in
-(log10A, Ea, dH, dS) with physical bounds) is a specification change,
-deliberately cheap because mechanisms are data.
+The joint path: under an `arrhenius-detailed-balance` (or TST) posterior the
+fitted quantities are (log10A, Ea, dH, dS) and they predict every temperature, so
+TEMPERATURE is a design variable and Ds on the thermochemistry block is the
+criterion. It designs on a REDUCED, full-rank information matrix (the fit's free
+set, Eghtesadi & McAuley's leave-out), with the box prior, a greedy multi-run
+sequence, and a wall-clock budget that refuses rather than truncates. It depends
+on the kinetics library only and reads the fit's report artifact.
 """
 
 from __future__ import annotations
-
-import zlib
-from dataclasses import dataclass, field
 
 import numpy as np
 
 from tcat_kinetics import integrate as _int
 from tcat_kinetics import thermo, waveform
 from . import rig
-from tcat_kinetics.data import LOG10_SCALE_BOUNDS
-from tcat_kinetics.thermo_model import (  # noqa: F401
-    DEFAULT_BOUNDS, JOINT_PARAMETERISATIONS, LN10, LOG10_PR, JointThermoModel, _effective_gas, at_observed,
-)
-
-
-
-
-
+from tcat_kinetics.thermo_model import _effective_gas
 
 
 #: Coverage of the box a Gaussian prior is matched to. 1.96 sigma each side, so
 #: the prior's 95% interval IS the admissible range -- the parameter is asserted
 #: to lie in its own published bounds, and nothing narrower is claimed.
 BOX_PRIOR_Z = 1.96
-
-
-def prbs_candidate(*, temperature_C, register_length, bit_period_s,
-                   high_mol_frac, low_mol_frac=0.002, feed_o2=0.19, seed=1):
-    n_bits = 2 ** register_length - 1
-    return {
-        "temperature_C": float(temperature_C),
-        "parameters": {
-            "waveform": {"form": "lfsr", "register_length": register_length,
-                         "taps": waveform.default_taps(register_length),
-                         "seed": seed, "n_bits": n_bits,
-                         "bit_period_s": float(bit_period_s)},
-            "low_mol_frac": float(low_mol_frac),
-            "high_mol_frac": float(high_mol_frac),
-            "species": "CO",
-        },
-        "base_conditions": {"temperature_K": float(temperature_C) + 273.15,
-                            "feed_mol_frac": {"O2": feed_o2}},
-    }
 
 
 class DesignBudgetExceeded(RuntimeError):
@@ -111,9 +54,12 @@ def _scatter_diag(values, free, n):
     return out
 
 
-def score_candidates(model, result, candidates, *, targets, tau, dt=0.1,
+def score_candidates(model, result, candidates, *, targets, tau, dt, observed,
                      budget_s=None, log=None, table=None):
     """Bayesian-augmented Ds scoring of candidates INCLUDING their temperature.
+
+    `dt` and `observed` are the FIT's (its time step and the gas species it
+    fitted); the model carries the fit's solver.
 
     `table` is the design-bounds table; with response constraints, each candidate's
     predicted trace is tested before its Jacobian is computed and a refused one is
@@ -266,14 +212,18 @@ def score_candidates(model, result, candidates, *, targets, tau, dt=0.1,
             f"reduced set is {[model.names[i] for i in free]}")
     red = [position[t] for t in targets]
     # The prior is the fit's own curvature PLUS each parameter's box; see
-    # `box_information` for why a determinant ratio needs the second term.
-    f_data = np.linalg.pinv(cov[np.ix_(free, free)])
-    f_box = box_information(model.lower, model.upper, free)
-    f_prior = f_data + f_box
-    v_prior = np.linalg.pinv(f_prior)
-    ds_prior = _logdet(v_prior[np.ix_(red, red)])
+    # `box_information` for why a determinant ratio needs the second term. ONE
+    # prior for both paths (`bayesian_prior`), so the precision is the
+    # eigen-inverse rather than `pinv` with its default cutoff, which drops the
+    # best-determined directions once one variance is huge.
+    cov_free = cov[np.ix_(free, free)]
+    f_prior, v_prior, basis = bayesian_prior(cov_free, model.lower, model.upper, free)
+    target_rows = np.eye(len(free))[red] @ basis
+    ds_prior = _logdet(target_rows @ v_prior @ target_rows.T)
+    prior_sd = np.sqrt(np.clip(np.diag(basis @ v_prior @ basis.T), 0, np.inf))
+    box_variance = 1.0 / np.diag(box_information(model.lower, model.upper, free))
     capped = [model.names[j] for i, j in enumerate(free)
-              if np.linalg.pinv(f_data)[i, i] > 1.0 / f_box[i, i]]
+              if cov_free[i, i] > box_variance[i]]
     if capped:
         say(f"  {len(capped)} parameter(s) start wider than their own "
             f"admissible range, so the box is what bounds them rather than "
@@ -293,7 +243,7 @@ def score_candidates(model, result, candidates, *, targets, tau, dt=0.1,
                 "constants the posterior implies at that candidate's "
                 "TEMPERATURE -- an extrapolated temperature on a barrierless "
                 "step is the expensive case. Raise --param design_budget_s, cut "
-                "--param n_candidates, or coarsen --param dt.")
+                "--param n_candidates.")
         t_K = cand["base_conditions"]["temperature_K"]
         gas = np.array([thermo.gas_gibbs(name, t_K) for name in model.mech.gas])
         # Recompute the parent-frame gas term at the CANDIDATE's temperature.
@@ -303,7 +253,7 @@ def score_candidates(model, result, candidates, *, targets, tau, dt=0.1,
 
         def predict(theta):
             k = 10.0 ** model.log10_constants(theta, t_K, gas_term)
-            return 10.0 ** theta[iscale] * production(k, y, dt, clean, "CO2")
+            return 10.0 ** theta[iscale] * production(k, y, dt, clean, observed)
 
         began = time.monotonic()
         pred = np.asarray(predict(theta_star))
@@ -312,10 +262,8 @@ def score_candidates(model, result, candidates, *, targets, tau, dt=0.1,
             say(f"  candidate {index + 1}/{len(candidates)} ({t_K - 273.15:.0f} C) "
                 f"refused: {resp['refusal']}")
             scored.append({"candidate": cand, "ds_gain_per_target": 0.0,
-                           "posterior_sd": _scatter_diag(
-                               np.sqrt(np.clip(np.diag(v_prior), 0, np.inf)),
-                               free, len(cov)),
-                           "information": np.zeros_like(f_prior),
+                           "posterior_sd": _scatter_diag(prior_sd, free, len(cov)),
+                           "information": np.zeros((len(free), len(free))),
                            "dir_ratio": float("nan"), "response": resp,
                            "note": f"refused by the rig table: {resp['refusal']}"})
             continue
@@ -329,10 +277,8 @@ def score_candidates(model, result, candidates, *, targets, tau, dt=0.1,
             # information -- score it as such rather than letting one NaN
             # poison the greedy accumulation for every candidate after it.
             scored.append({"candidate": cand, "ds_gain_per_target": 0.0,
-                           "posterior_sd": _scatter_diag(
-                               np.sqrt(np.clip(np.diag(v_prior), 0, np.inf)),
-                               free, len(cov)),
-                           "information": np.zeros_like(f_prior),
+                           "posterior_sd": _scatter_diag(prior_sd, free, len(cov)),
+                           "information": np.zeros((len(free), len(free))),
                            "dir_ratio": float("nan"),
                            "note": "model not integrable at this candidate"})
             continue
@@ -341,13 +287,13 @@ def score_candidates(model, result, candidates, *, targets, tau, dt=0.1,
         # singular matrix.
         jac_red = jac[:, free]
         f_cand = jac_red.T @ jac_red / sigma2_eff
-        v_post = np.linalg.pinv(f_prior + f_cand)
+        crit = posterior_criteria(f_prior, v_prior, basis.T @ f_cand @ basis, target_rows)
         scored.append({
             "candidate": cand,
-            "ds_gain_per_target": float(np.exp(
-                (ds_prior - _logdet(v_post[np.ix_(red, red)])) / len(red))),
+            "ds_gain_per_target": crit["ds_gain_per_target"],
             "posterior_sd": _scatter_diag(
-                np.sqrt(np.clip(np.diag(v_post), 0, np.inf)), free, len(cov)),
+                np.sqrt(np.clip(np.diag(basis @ crit["v_post"] @ basis.T), 0, np.inf)),
+                free, len(cov)),
             "information": f_cand,
             "dir_ratio": float(np.max(np.abs(pred - pred[-1]))
                                / np.sqrt(sigma2_eff)),
@@ -355,18 +301,19 @@ def score_candidates(model, result, candidates, *, targets, tau, dt=0.1,
         })
     scored.sort(key=lambda s: -s["ds_gain_per_target"])
     return (scored,
-            _scatter_diag(np.sqrt(np.clip(np.diag(v_prior), 0, np.inf)),
-                          free, len(cov)),
+            _scatter_diag(prior_sd, free, len(cov)),
             {"ds_prior": ds_prior, "free": [int(i) for i in free],
-             "held": held, "wide": wide, "f_prior": f_prior,
+             "held": held, "wide": wide, "f_prior": f_prior, "basis": basis,
              "box_capped": capped})
 
 
-def predicted_divergence(competitors, candidates, *, dt=0.1,
-                         species=("CO2", "CO")):
+def predicted_divergence(competitors, candidates, *, dt, species):
     """Predicted separation between two fitted posteriors, per candidate.
 
-    `competitors` is two (model, result, sigma2_eff, tau) tuples. For each
+    `competitors` is two (model, result, sigma2_eff, tau) tuples; `species` are
+    the channels scored -- the fits' observed species and the candidates' dosed
+    species, which the caller reads from the fits and the grid -- and a species a
+    competitor's mechanism lacks is refused by name. For each
     candidate, each competitor predicts each listed gas channel as
     outlet = feed + scale * net production -- exactly how the CO2 channel is
     fitted, extended to the dosed species. The score per channel is
@@ -388,6 +335,12 @@ def predicted_divergence(competitors, candidates, *, dt=0.1,
                          f"got {len(competitors)}")
     import jax.numpy as jnp
 
+    species = tuple(species)
+    for model, _r, _s2, _tau in competitors:
+        missing = [sp for sp in species if sp not in model.mech.gas]
+        if missing:
+            raise ValueError(f"species {missing} are not gases of {model.mech.spec_id} "
+                             f"({list(model.mech.gas)}); a competitor cannot predict them")
     sigma2 = max(c[2] for c in competitors)
     tau = max(c[3] for c in competitors)
     compiled = []
@@ -413,9 +366,6 @@ def predicted_divergence(competitors, candidates, *, dt=0.1,
             scale = 10.0 ** float(result.theta[iscale])
             gas_index = {n: i for i, n in enumerate(model.mech.gas)}
             for sp in species:
-                if sp not in gas_index:
-                    feasible = False
-                    continue
                 pred = (np.asarray(y[:, gas_index[sp]])
                         + scale * np.asarray(
                             production(k, y, dt, clean, sp)))
@@ -437,11 +387,12 @@ def predicted_divergence(competitors, candidates, *, dt=0.1,
 
 
 def greedy_campaign(result, scored, *, targets, tau, n_runs=3, free=None,
-                    f_prior=None):
+                    f_prior=None, basis=None):
     """Sequential Ds over the reduced set.
 
     `f_prior` is `score_candidates`'s own prior matrix, passed through rather
-    than rebuilt. Rebuilding it here is how the pseudo-inverse defect came to
+    than rebuilt, with its `basis` (the determined subspace it is written in; the
+    identity on the free set when absent). Rebuilding it here is how the pseudo-inverse defect came to
     live in both functions at once and had to be fixed twice; the box prior
     would divide the same way, and two functions disagreeing about the prior
     would make the greedy campaign's gains incomparable with the ranking's.
@@ -487,15 +438,16 @@ def greedy_campaign(result, scored, *, targets, tau, n_runs=3, free=None,
             "every requested target has zero prior curvature at this estimate; "
             "there is nothing a local design can improve. The reduced set is "
             f"{[result.names[i] for i in free]}")
-    targets = [position[t] for t in full_targets]
+    basis = np.eye(len(free)) if basis is None else np.asarray(basis, dtype=float)
+    rows = np.eye(len(free))[[position[t] for t in full_targets]] @ basis
     f_run = (np.asarray(f_prior, dtype=float) if f_prior is not None
-             else np.linalg.pinv(cov[np.ix_(free, free)]))
-    if f_run.shape != (len(free), len(free)):
+             else _precision(cov[np.ix_(free, free)]))
+    if f_run.shape != (basis.shape[1], basis.shape[1]):
         raise ValueError(
-            f"f_prior is {f_run.shape} on a reduced set of {len(free)}; pass "
-            "the matrix score_candidates returned, on its own free set")
-    v0 = np.linalg.pinv(f_run)
-    ds0 = _logdet(v0[np.ix_(targets, targets)])
+            f"f_prior is {f_run.shape} on a determined subspace of {basis.shape[1]}; pass "
+            "the matrix and basis score_candidates returned")
+    v0 = _precision(f_run)
+    ds0 = _logdet(rows @ v0 @ rows.T)
     chosen = []
     for _ in range(n_runs):
         best, best_ds = None, np.inf
@@ -508,7 +460,8 @@ def greedy_campaign(result, scored, *, targets, tau, n_runs=3, free=None,
             info = np.asarray(s["information"])
             if info.shape[0] != len(free):
                 info = info[np.ix_(free, free)]
-            ds = _logdet(np.linalg.pinv(f_run + info)[np.ix_(targets, targets)])
+            info = basis.T @ info @ basis
+            ds = _logdet(rows @ _precision(f_run + info) @ rows.T)
             # Strict comparison against inf never admits a NaN, so a candidate
             # whose information is poisoned cannot be chosen -- but if EVERY
             # candidate is, say so instead of crashing on best[None].
@@ -523,20 +476,20 @@ def greedy_campaign(result, scored, *, targets, tau, n_runs=3, free=None,
             raise RuntimeError(
                 "no candidate yields a finite posterior on the target block. "
                 f"Diagnostics: f_run finite={bool(np.isfinite(f_run).all())}, "
-                f"targets={targets}, "
-                f"target block v0 diag={np.diag(v0)[targets].tolist()}, "
+                f"targets={[result.names[t] for t in full_targets]}, "
+                f"target block v0 diag={np.diag(rows @ v0 @ rows.T).tolist()}, "
                 f"candidates={len(scored)} of which finite information="
                 f"{info_finite}, tau={tau!r}"
             )
         best_info = np.asarray(best["information"])
         if best_info.shape[0] != len(free):
             best_info = best_info[np.ix_(free, free)]
-        f_run = f_run + best_info
+        f_run = f_run + basis.T @ best_info @ basis
         chosen.append({**best,
                        "cumulative_gain_per_target":
-                           float(np.exp((ds0 - best_ds) / len(targets)))})
+                           float(np.exp((ds0 - best_ds) / len(rows)))})
     final_sd = _scatter_diag(
-        np.sqrt(np.clip(np.diag(np.linalg.pinv(f_run)), 0, np.inf)),
+        np.sqrt(np.clip(np.diag(basis @ _precision(f_run) @ basis.T), 0, np.inf)),
         free, len(cov))
     return chosen, final_sd
 
@@ -606,3 +559,159 @@ def _logdet(matrix):
     return float(np.sum(np.log(np.clip(eigenvalues, floor, None))))
 
 
+
+
+def _scaled_eigh(matrix):
+    """Eigen-decomposition of a symmetric PSD matrix after scaling it to unit diagonal.
+
+    Returns (live rows, scale d, eigenvalues, eigenvectors) of
+    m[live, live] / (d d^T). A row that is exactly zero is a direction the matrix
+    says NOTHING about and is left out. Scaling first is what keeps the small
+    eigenvalues: unscaled, an eigensolver resolves eigenvalues only to about
+    machine epsilon times the LARGEST, so one parameter with a huge variance
+    turns every well-determined direction into roundoff -- the same failure as
+    `pinv`'s relative cutoff."""
+    m = np.asarray(matrix, dtype=float)
+    m = 0.5 * (m + m.T)
+    live = np.flatnonzero(np.any(m != 0.0, axis=1))
+    sub = m[np.ix_(live, live)]
+    d = np.sqrt(np.abs(np.diag(sub)))
+    d[d == 0] = 1.0
+    w, vecs = np.linalg.eigh(sub / np.outer(d, d))
+    return live, d, w, vecs
+
+
+#: An eigen-direction of a unit-diagonal (correlation-scaled) covariance below this
+#: fraction of its largest eigenvalue is NULL: where the fit's guard wrote zero
+#: variance (a pin, a refused column, a direction it did not determine). 64 machine
+#: epsilons: below it an eigensolver resolves nothing, so a "variance" is roundoff.
+NULL_RELATIVE = 64 * np.finfo(float).eps
+
+
+def _keep(w):
+    top = float(w.max()) if w.size else 0.0
+    return w > NULL_RELATIVE * top if top > 0 else np.zeros(len(w), dtype=bool)
+
+
+def _precision(matrix):
+    """Pseudo-inverse of a symmetric PSD matrix: THE ONE INVERSE both scoring paths
+    use, for a covariance (giving a precision) and for a precision (giving a
+    covariance).
+
+    Scaled to unit diagonal first (`_scaled_eigh`) and inverted along every
+    non-null eigen-direction. Not `np.linalg.pinv`, whose cutoff (1e-15 x the
+    largest singular value) discards the SMALLEST variances -- the best-determined
+    directions, which carry the largest precision. With one unlocated parameter at
+    variance 1e12 the cutoff reaches 1e-3 and every well-determined constant loses
+    its information: a Ds gain that had converged as the target's prior sd grew
+    FELL again at a still larger sd. A variance that is merely huge is a direction
+    with near-zero precision, which this represents exactly; the box then bounds
+    it. On a positive definite matrix (every prior here, since it carries the box)
+    this is the inverse to rounding.
+    """
+    m = np.asarray(matrix, dtype=float)
+    live, d, w, vecs = _scaled_eigh(m)
+    keep = _keep(w)
+    out = np.zeros_like(m)
+    inner = (vecs[:, keep] / w[keep]) @ vecs[:, keep].T
+    out[np.ix_(live, live)] = inner / np.outer(d, d)
+    return out
+
+
+def determined_basis(covariance):
+    """(U, F): an orthonormal basis U of the subspace the covariance determines, and
+    the precision F = (U^T C U)^-1 on it.
+
+    The fit's guarded covariance is a pseudo-inverse over what the fit DETERMINED:
+    along every other direction it writes zero variance, and that zero means
+    "held", never "known exactly" -- the marginal variance of any combination that
+    overlaps such a direction is conditional on it being held. So a design holds
+    those directions too and works in coordinates z of the rest
+    (theta_free = theta_hat + U z): the leave-out rule applied to directions rather
+    than to whole parameters. Giving a null direction box-only precision instead
+    (what an inverse that drops it and then adds the box does) turns "held" into
+    "unknown" and reports a candidate's information on it as an enormous gain.
+    With no null direction U is the identity and F the plain inverse."""
+    c = np.asarray(covariance, dtype=float)
+    if not np.isfinite(c).all():
+        raise ValueError("a covariance with non-finite entries has no determined subspace; "
+                         "leave those parameters out first")
+    n = len(c)
+    live, d, w, vecs = _scaled_eigh(c)
+    keep = _keep(w)
+    alive = set(live.tolist())
+    null = [np.eye(n)[i] for i in range(n) if i not in alive]
+    for k in np.flatnonzero(~keep):
+        direction = np.zeros(n)
+        direction[live] = vecs[:, k] / d          # C x = 0 for x = D^-1 (scaled null vector)
+        null.append(direction / np.linalg.norm(direction))
+    if not null:
+        return np.eye(n), _precision(c)
+    left, sv, _ = np.linalg.svd(np.array(null).T, full_matrices=True)
+    rank = int(np.sum(sv > NULL_RELATIVE * float(sv.max())))
+    basis = left[:, rank:]
+    return basis, _precision(basis.T @ c @ basis)
+
+
+def bayesian_prior(prior_covariance, lower, upper, free_indices):
+    """(F_prior, V_prior, U): the design prior on the determined subspace z of the
+    free set (`determined_basis`), theta_free = theta_hat + U z.
+
+    F_prior = (U^T C U)^-1 + U^T B U: the fit's own curvature along every direction
+    it determined, PLUS each parameter's box (B, `box_information`) projected onto
+    them. THE ONE DEFINITION, shared by the per-temperature scorer, the joint
+    scorer and any closed loop that re-derives a realized gain, because a predicted
+    and a realized gain computed against different priors are different quantities
+    that happen to share a name. A candidate's information enters as U^T F U and a
+    target row r as r U.
+
+    Why the box: Ds is a determinant RATIO, so it is a number about information
+    only if the prior it divides by is proper. Measured on a per-temperature
+    posterior from measured PRBS data: a Ds target entered with a prior sd wider
+    than its whole box, so every candidate reported an enormous "gain" -- distance
+    from unbounded, not information. With the box the gains fell by about two
+    orders of magnitude.
+
+    `prior_covariance` is the FREE block; `lower`/`upper` are full-length. On a
+    full-rank covariance U is a rotation and this is the familiar F_data + B.
+    """
+    basis, f_data = determined_basis(prior_covariance)
+    if basis.shape[1] == 0:
+        raise ValueError("the fit's covariance determines no direction of the free set; "
+                         "there is nothing a local design can improve")
+    box = box_information(lower, upper, list(free_indices))
+    f_prior = f_data + basis.T @ box @ basis
+    # positive definite by construction (box term)
+    return f_prior, _precision(f_prior), basis
+
+
+def posterior_criteria(f_prior, v_prior, f_candidate, target_rows) -> dict:
+    """Every criterion for one candidate, from its information on the free set.
+
+    All four arguments are in the prior's coordinates (`bayesian_prior`): the
+    candidate's information projected as U^T F U, and `target_rows` (k x r) the Ds
+    targets as linear combinations of the free parameters projected as r U. Returns the posterior covariance
+    and, in the registry's MINIMIZE convention, `log_det_v_post` (D),
+    `ds_log_det_v_targets` (Ds) and `e_max_eig_v` (E), plus the gains a ranking
+    reads: `ds_gain` (the determinant ratio over the targets), and per dimension
+    `ds_gain_per_target`, `d_gain_per_parameter` and `e_gain` (largest prior over
+    largest posterior eigenvalue). Per-dimension gains compare across posteriors
+    whose free sets differ in size, which absolute log-determinants do not.
+    """
+    v_post = _precision(np.asarray(f_prior) + np.asarray(f_candidate))
+    rows = np.atleast_2d(np.asarray(target_rows, dtype=float))
+    ds_prior = _logdet(rows @ v_prior @ rows.T)
+    ds_post = _logdet(rows @ v_post @ rows.T)
+    d_prior, d_post = _logdet(v_prior), _logdet(v_post)
+    e_prior = float(np.max(np.linalg.eigvalsh(0.5 * (v_prior + v_prior.T))))
+    e_post = float(np.max(np.linalg.eigvalsh(0.5 * (v_post + v_post.T))))
+    return {
+        "v_post": v_post,
+        "log_det_v_post": d_post,
+        "ds_log_det_v_targets": ds_post,
+        "e_max_eig_v": e_post,
+        "ds_gain": float(np.exp(ds_prior - ds_post)),
+        "ds_gain_per_target": float(np.exp((ds_prior - ds_post) / len(rows))),
+        "d_gain_per_parameter": float(np.exp((d_prior - d_post) / len(v_post))),
+        "e_gain": float(e_prior / e_post) if e_post > 0 else float("inf"),
+    }

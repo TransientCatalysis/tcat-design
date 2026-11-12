@@ -99,7 +99,8 @@ def test_bayesian_prior_is_the_fit_precision_plus_the_box():
     lower = np.array([-8.0, -8.0, -6.0])
     upper = np.array([8.5, 13.0, -1.5])
     cov = np.diag([0.1, 1e4, 0.2]) ** 2
-    f_prior, v_prior = design.bayesian_prior(cov, lower, upper, [0, 1, 2])
+    f_prior, v_prior, basis = design.bayesian_prior(cov, lower, upper, [0, 1, 2])
+    assert np.allclose(basis, np.eye(3)), "a full-rank covariance holds no direction"
     box_var = ((upper - lower) / (2 * 1.96)) ** 2
     assert np.allclose(np.diag(f_prior), 1 / np.diag(cov) + 1 / box_var)
     assert np.allclose(v_prior @ f_prior, np.eye(3))
