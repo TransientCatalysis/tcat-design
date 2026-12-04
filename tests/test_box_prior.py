@@ -1,10 +1,10 @@
 """The per-temperature design's prior: fit curvature PLUS each parameter's box.
 
-Fragile 44 on the path that lacked it. Ds is a determinant ratio, so against a
-prior with near-null directions it measures distance from unbounded rather than
-information: on the notebook-1 posterior every one of 45 protocols reported a
-gain of 7.6e5 to 6.6e7 on a target whose prior sd (52.8 decades) exceeded its
-whole box.
+The proper-prior rule on the path that lacked it. Ds is a determinant ratio, so
+against a prior with near-null directions it measures distance from unbounded
+rather than information: on a posterior from measured data every candidate
+protocol reported an enormous gain on a target whose prior sd exceeded its whole
+box.
 """
 
 from __future__ import annotations
@@ -28,8 +28,8 @@ SPEC = EXAMPLES / "model-spec-co-ox-irreversible.json"
 @pytest.fixture(scope="module")
 def mech():
     if not SPEC.exists():
-        # Refuse rather than skip: a design test that passes by not running is
-        # fragile 27, and this one exists to catch a prior regression.
+        # Refuse rather than skip: a design test that passes by not running
+        # certifies nothing, and this one exists to catch a prior regression.
         pytest.fail(f"model spec not found at {SPEC}; set TCAT_STANDARD_EXAMPLES")
     return mechanism.from_document(json.loads(SPEC.read_text(encoding="utf-8")))
 
@@ -42,8 +42,8 @@ def _candidate(high=0.03):
             "waveform": {"form": "lfsr", "register_length": 4, "taps": [4, 3],
                          "seed": 1, "bit_period_s": 2.0, "n_bits": 15},
         },
-        "base_conditions": {"temperature_K": 473.15, "pressure_kPa": 107.4,
-                            "feed_mol_frac": {"O2": 0.195}},
+        "base_conditions": {"temperature_K": 473.15, "pressure_kPa": 100.0,
+                            "feed_mol_frac": {"O2": 0.2}},
     }
 
 
@@ -73,7 +73,7 @@ def test_an_unlocated_targets_gain_does_not_depend_on_how_unbounded_the_fit_said
 def test_a_huge_variance_does_not_erase_the_well_determined_constants(mech):
     """pinv's relative cutoff drops the SMALLEST variances once one variance is
     huge -- the best-determined directions. Measured with pinv: the gain fell
-    from 7.88e4 to 6.89e4 between target sd 1e3 and 1e6. The eigen-inverse
+    as the target sd grew from 1e3 to 1e6. The eigen-inverse
     keeps them, so the gain is monotone and converges."""
     gains = [_score(mech, sd).ds_gain for sd in (1e2, 1e3, 1e6, 1e9)]
     assert all(b >= a * (1 - 1e-6) for a, b in zip(gains, gains[1:])), gains
@@ -99,7 +99,8 @@ def test_bayesian_prior_is_the_fit_precision_plus_the_box():
     lower = np.array([-8.0, -8.0, -6.0])
     upper = np.array([8.5, 13.0, -1.5])
     cov = np.diag([0.1, 1e4, 0.2]) ** 2
-    f_prior, v_prior = design.bayesian_prior(cov, lower, upper, [0, 1, 2])
+    f_prior, v_prior, basis = design.bayesian_prior(cov, lower, upper, [0, 1, 2])
+    assert np.allclose(basis, np.eye(3)), "a full-rank covariance holds no direction"
     box_var = ((upper - lower) / (2 * 1.96)) ** 2
     assert np.allclose(np.diag(f_prior), 1 / np.diag(cov) + 1 / box_var)
     assert np.allclose(v_prior @ f_prior, np.eye(3))
@@ -115,3 +116,15 @@ def test_score_candidate_requires_the_bounds(mech):
         design.score_candidate(mech, _candidate(), free_estimate=np.zeros(n),
                                prior_covariance=np.eye(n), free_indices=list(range(n)),
                                target_positions=[0], sigma2=1e-8, dt=0.05)
+
+
+def test_the_design_prior_box_is_the_scale_box_the_fit_recorded(mech):
+    """The scale's box is read from the run's `scale_policy`, not the fixed default:
+    the fitter centres it on the record's physical value, and a prior box the fit was
+    not refused outside of is a second, drifting copy."""
+    lower, upper = design.parameter_bounds(mech, {"policy": "fitted", "bounds": [-3.0, 1.5]})
+    assert (lower[-1], upper[-1]) == (-3.0, 1.5)
+    default_lower, default_upper = design.parameter_bounds(mech)
+    assert (default_lower[-1], default_upper[-1]) != (-3.0, 1.5)
+    assert np.array_equal(lower[:-1], default_lower[:-1])
+

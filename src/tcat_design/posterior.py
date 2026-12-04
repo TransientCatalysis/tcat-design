@@ -2,7 +2,7 @@
 
 Until 2026-10-08 the CLI imported `tcat_fit.joint.JointFitResult` for this shape, which put
 the whole fitter in the design tool's identity: every tcat-fit change re-hashed every design
-(tcat-fit#14, a fix to a path no design takes, moved the id of each published metals design).
+(tcat-fit#14, a fix to a path no design takes, moved the id of every existing design).
 A fit artifact's `report.json` already carries everything a criterion reads, so the design
 reads the report. This is the `Posterior` the Stage 2 debt note asked for; it lives here
 rather than in the kinetics library because the report is the contract between the two

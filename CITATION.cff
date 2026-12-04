@@ -2,10 +2,10 @@ cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 title: "tcat-design: model-based design of the next experiment from a fit's posterior (D, Ds, E criteria on a reduced full-rank information matrix with a proper box prior)"
 abstract: >-
-  Implements the declared tool `tcat-design`. Depends on tcat-fit for one dataclass (JointFitResult) -- recorded debt; the posterior type belongs in the kinetics library.
+  Implements the declared tool `tcat-design`. Reads a fit artifact's report and provenance (never fit code): the fit's free set, held set and geometry, its solver and time step; depends on the kinetics library for the forward model.
 type: software
-version: 0.1.0
-date-released: "2026-09-09"
+version: 0.3.0
+date-released: "2026-11-12"
 license: MIT
 repository-code: "https://github.com/TransientCatalysis/tcat-design"
 keywords:
